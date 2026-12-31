@@ -12,6 +12,15 @@ compile(): checks the blueprint, returns an immutable CompiledGraph
 Validation happens once here, not on every run — this is what "compile"
 means in an orchestration framework.
 
+Validation rules
+----------------
+Every edge endpoint must be a real node, except that a source may be START
+and a target may be END. START is never a target and END is never a source.
+A node may have static edges or one conditional edge, not both, and not two
+conditional registrations: the second one is rejected instead of silently
+replacing the first. Every target named in a conditional path_map must also
+exist, so a typo fails at compile time instead of at runtime.
+
 Retry policy
 ------------
 A RetryPolicy is applied here, at build time, by wrapping the node function.
@@ -136,6 +145,10 @@ class StateGraph:
         path_map: dict[str, str] | None = None,
     ) -> "StateGraph":
         """Route from source using router(state)."""
+        if source in self._conditional:
+            raise GraphValidationError(
+                f"node {source!r} already has conditional edges"
+            )
         self._conditional[source] = ConditionalEdge(source, router, path_map)
         return self
 
@@ -156,20 +169,30 @@ class StateGraph:
     def _validate(self) -> None:
         if not self._nodes:
             raise GraphValidationError("graph has no nodes")
-        known = set(self._nodes) | {START, END}
-        for source, targets in self._static.items():
-            if source not in known:
+        nodes = set(self._nodes)
+        sources = nodes | {START}
+        targets = nodes | {END}
+        for source, targets_of_source in self._static.items():
+            if source not in sources:
                 raise GraphValidationError(f"edge source {source!r} is not a node")
             if source in self._conditional:
                 raise GraphValidationError(
                     f"node {source!r} has both static and conditional edges"
                 )
-            for target in targets:
-                if target not in known:
+            for target in targets_of_source:
+                if target not in targets:
                     raise GraphValidationError(f"edge target {target!r} is not a node")
-        for source in self._conditional:
-            if source not in known:
+        for source, route in self._conditional.items():
+            if source not in sources:
                 raise GraphValidationError(f"router source {source!r} is not a node")
+            if route.path_map is None:
+                continue
+            for key, target in route.path_map.items():
+                if target not in targets:
+                    raise GraphValidationError(
+                        f"path_map for {source!r} maps {key!r} to "
+                        f"unknown node {target!r}"
+                    )
         if not self._has_entry():
             raise GraphValidationError("graph has no path from START")
 

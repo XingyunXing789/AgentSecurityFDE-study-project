@@ -30,23 +30,51 @@ the moment the architecture becomes hard to maintain.
 | Module | Responsibility | Input | Output | Invariant |
 | --- | --- | --- | --- | --- |
 | `state.py` | Merge field updates | old state + node update | new state | pure; rejects unknown fields |
-| `routing.py` | Decide next nodes | current state + edges | ordered node names | pure; static and conditional are exclusive |
+| `routing.py` | Decide next tasks | current state + edges | ordered names and/or `Send` tasks | pure; static and conditional are exclusive; names dedupe, `Send` tasks never do |
 | `checkpoint.py` | Persist snapshots | thread id + checkpoint | saved/loaded snapshot | runtime knows only the protocol |
 | `backends.py` | Concrete storage backends | thread id + checkpoint | JSON file per thread | atomic replace; thread ids cannot escape the directory |
 | `security.py` | Score prompts for injection risk | prompt text | `GuardResult` | pure; every verdict lists matched rules |
-| `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state | siblings share one state snapshot |
+| `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state | siblings share one state snapshot; `Send` values stay private to one task |
 | `graph.py` | Build and validate | node/edge declarations | `CompiledGraph` | validation happens once, at compile; retry wraps nodes here, not in the runtime |
 | `errors.py` | Typed failures | - | exceptions | leaves only; any layer may import |
 
 ## Superstep model
 
-1. Take the current frontier of node names.
-2. Every node in the frontier reads the **same** state snapshot.
-3. Collect each node's partial update.
-4. Merge updates into the state using the schema reducers.
+1. Take the current frontier: plain node names and/or `Send` tasks.
+2. Every entry in the frontier reads the **same** state snapshot. A plain
+   name receives the snapshot; a `Send(node, values)` task receives the
+   snapshot with its own `values` overlaid on top (private input).
+3. Collect each task's partial update.
+4. Merge updates into the state using the schema reducers, in frontier order.
 5. Emit a `Step` event, then resolve the next frontier.
 
 A run ends when the frontier is empty or contains only `END`.
+
+## Dynamic fan-out (Send)
+
+Static edges describe a fixed shape; `Send` describes a shape that depends
+on data. A router returns a list of `Send(node, values)` tasks, for example
+one per document in a batch:
+
+```
+plan --router--> [Send("scan_doc", {"document": d0, "index": 0}),
+                  Send("scan_doc", {"document": d1, "index": 1})]
+scan_doc (x2, one superstep, private "document" each) --Append--> findings
+summarize --> END
+```
+
+Rules that keep this simple and predictable:
+
+- `Send` is a leaf value in `routing.py`; the executor only checks that
+  `node` exists and `values` is a dict. The router stays a pure function.
+- `values` is private input for that task. It is overlaid on the snapshot
+  and is never merged into shared state; only the node's return update is.
+- Plain node names are de-duplicated per superstep, `Send` tasks are not:
+  each `Send` is a separate unit of work, even if two look identical.
+- Fan-in is just a normal node downstream of the fanned-out node, merging
+  results with reducers such as `Append`. Order follows frontier order.
+- A paused `Send` task persists in the checkpoint (`{"send": ...}` in JSON),
+  so `Interrupt` and `resume` work across processes for fanned-out runs too.
 
 ## Interrupt and resume (human-in-the-loop)
 
@@ -101,6 +129,22 @@ call `resume(thread_id, update)` to continue a paused thread. Thread ids
 are sanitised into safe file names, so untrusted ids cannot escape the
 storage directory.
 
+## Compile-time validation
+
+`compile()` is the only gate a blueprint passes through, so every mistake
+that can be caught statically is caught there:
+
+- edge sources must be a node or `START`; edge targets must be a node or
+  `END` (an edge into `START` or out of `END` is rejected)
+- a node cannot mix static and conditional edges
+- conditional edges can be registered only once per source; a second
+  registration raises instead of silently replacing the first
+- every target named in a conditional `path_map` must be a node or `END`
+- there must be at least one entry from `START`
+
+Dynamic targets from a router without a `path_map` (including `Send`) can
+only be checked at runtime, where the executor reports unknown nodes.
+
 ## Where to add a new feature
 
 - New merge behaviour (for example `max`): add a channel in `state.py`.
@@ -116,11 +160,11 @@ storage directory.
 ## Current scope
 
 Implemented: linear edges, conditional edges, parallel fan-out with
-snapshot isolation, per-field reducers (`LastValue`, `Append`, `MaxValue`),
-step streaming with per-node updates, checkpoint save/resume, human-in-the-loop
-interrupts, node retry policies, JSON file checkpoints, prompt-injection
-guard, validation and a loop guard.
+snapshot isolation, dynamic fan-out via `Send` with private per-task input,
+per-field reducers (`LastValue`, `Append`, `MaxValue`), step streaming with
+per-node updates, checkpoint save/resume, human-in-the-loop interrupts,
+node retry policies, JSON file checkpoints, prompt-injection guard,
+compile-time validation (including `path_map` targets) and a loop guard.
 
-Not implemented yet: subgraphs, dynamic fan-out via `Send`, multiple
-streaming modes. These are deliberate next steps, each with one clear home
-in the table above.
+Not implemented yet: subgraphs, multiple streaming modes. These are
+deliberate next steps, each with one clear home in the table above.

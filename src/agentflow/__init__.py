@@ -14,7 +14,7 @@ from .errors import (
     Interrupt,
 )
 from .graph import RetryPolicy, StateGraph
-from .routing import END, START
+from .routing import END, START, Send
 from .runtime import CompiledGraph, Step
 from .security import GuardResult, Rule, scan_prompt
 from .state import Append, LastValue, MaxValue, StateSchema
@@ -38,6 +38,7 @@ __all__ = [
     "PendingInterrupt",
     "RetryPolicy",
     "Rule",
+    "Send",
     "START",
     "StateGraph",
     "StateSchema",

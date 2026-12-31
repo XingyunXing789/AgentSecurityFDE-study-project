@@ -21,7 +21,7 @@ src/agentflow/       layered orchestration core (one module per responsibility)
   graph.py           StateGraph builder: nodes, edges, conditional edges, retry, compile()
   runtime.py         superstep executor: invoke / stream / resume
   state.py           state schema and reducers: LastValue, Append, MaxValue
-  routing.py         edge kinds and next-node resolution
+  routing.py         edge kinds, Send dynamic tasks, next-node resolution
   checkpoint.py      persistence protocol and in-memory checkpointer
   backends.py        concrete persistence backends: JsonFileCheckpointer
   security.py        prompt-injection guard: rule table + explainable scoring
@@ -36,6 +36,13 @@ docs/architecture.md layered architecture, contracts and extension points
   one-time `compile()` validation step
 - Pregel-style superstep engine: sibling nodes share one state snapshot
   and their updates merge through per-field reducers
+- Dynamic fan-out: a router may return `Send(node, values)` tasks to map
+  the same node over a data-dependent number of items in one superstep;
+  each task gets private values overlaid on the snapshot, and results fan
+  in through reducers such as `Append`
+- Compile-time validation: every edge endpoint and `path_map` target must
+  be a real node (START/END only where allowed); duplicate conditional
+  registrations and edges into START are rejected before any run
 - Reducers: `LastValue` (overwrite), `Append` (list concatenation),
   `MaxValue` (keep the larger number)
 - `invoke()` / `stream()` for final state or step-by-step observation;
@@ -58,6 +65,7 @@ PYTHONPATH=src python examples/02_parallel.py
 PYTHONPATH=src python examples/03_human_in_the_loop.py
 PYTHONPATH=src python examples/04_security_guard.py
 PYTHONPATH=src python examples/05_safe_agent.py
+PYTHONPATH=src python examples/06_dynamic_fanout.py
 
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```

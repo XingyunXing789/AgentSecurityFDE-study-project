@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .routing import Send
+
 
 @dataclass(frozen=True)
 class PendingInterrupt:
@@ -24,7 +26,7 @@ class Checkpoint:
 
     step: int
     state: dict[str, Any]
-    frontier: tuple[str, ...]
+    frontier: tuple[str | Send, ...]
     pending: PendingInterrupt | None = None
 
 

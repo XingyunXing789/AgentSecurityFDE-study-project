@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoint import Checkpoint, PendingInterrupt
+from .routing import Send
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -32,6 +33,19 @@ def _file_stem(thread_id: str) -> str:
     """Turn any thread id into a file name that stays inside the directory."""
     cleaned = _UNSAFE.sub("_", thread_id).strip("_")
     return cleaned or "thread"
+
+
+def _encode_item(item: str | Send) -> str | dict[str, Any]:
+    """Frontier entries are node names, or Send tasks serialised as objects."""
+    if isinstance(item, Send):
+        return {"send": item.node, "values": item.values}
+    return item
+
+
+def _decode_item(raw: Any) -> str | Send:
+    if isinstance(raw, dict):
+        return Send(raw["send"], raw.get("values") or {})
+    return raw
 
 
 class JsonFileCheckpointer:
@@ -60,7 +74,7 @@ class JsonFileCheckpointer:
         return Checkpoint(
             step=data["step"],
             state=data["state"],
-            frontier=tuple(data["frontier"]),
+            frontier=tuple(_decode_item(item) for item in data["frontier"]),
             pending=pending,
         )
 
@@ -69,7 +83,7 @@ class JsonFileCheckpointer:
         payload: dict[str, Any] = {
             "step": checkpoint.step,
             "state": checkpoint.state,
-            "frontier": list(checkpoint.frontier),
+            "frontier": [_encode_item(item) for item in checkpoint.frontier],
             "pending": None,
         }
         if checkpoint.pending is not None:

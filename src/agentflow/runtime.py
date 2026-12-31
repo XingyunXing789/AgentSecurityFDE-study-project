@@ -26,6 +26,14 @@ GraphInterrupted to the caller. Any updates from sibling nodes of that
 superstep are discarded (rolled back), and resume(thread_id, update) merges
 the human update and re-runs the whole paused superstep from its first node.
 So nodes should stay side-effect free until their superstep commits.
+
+Dynamic fan-out invariant
+-------------------------
+A router may return Send(node, values) tasks. Every task runs in the same
+superstep with its own values overlaid on the shared snapshot; the values
+are private input and never leak into the shared state. Each task's return
+value merges through the schema reducers in frontier order, so a fan-in
+field normally uses Append.
 """
 
 from __future__ import annotations
@@ -34,11 +42,17 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 from .checkpoint import Checkpoint, Checkpointer, PendingInterrupt
-from .errors import GraphExecutionError, GraphInterrupted, Interrupt
-from .routing import END, START, EdgeSet, resolve_next
+from .errors import (
+    GraphExecutionError,
+    GraphInterrupted,
+    GraphValidationError,
+    Interrupt,
+)
+from .routing import END, START, EdgeSet, Send, ordered_unique, resolve_next
 from .state import StateSchema
 
 NodeFn = Callable[[dict[str, Any]], dict[str, Any]]
+FrontierItem = str | Send
 
 MAX_STEPS = 1000
 
@@ -49,7 +63,8 @@ class Step:
 
     ``state`` is the merged state after the superstep. ``updates`` keeps the
     raw dict each node returned, keyed by node name, before merging, so a
-    caller can tell which node produced which change.
+    caller can tell which node produced which change. When a node is fanned
+    out with Send, its name appears once per task in ``ran`` and ``updates``.
     """
 
     number: int
@@ -123,7 +138,7 @@ class CompiledGraph:
     def _run(
         self,
         state: dict[str, Any],
-        frontier: tuple[str, ...],
+        frontier: tuple[FrontierItem, ...],
         step_number: int,
         thread_id: str | None,
     ) -> Iterator[Step]:
@@ -136,12 +151,13 @@ class CompiledGraph:
             snapshot = dict(state)
             outputs: list[tuple[str, dict[str, Any]]] = []
             paused: tuple[str, Any] | None = None
-            for name in frontier:
+            for item in frontier:
+                name, node_input = self._task_input(item, snapshot)
                 node = self.nodes.get(name)
                 if node is None:
                     raise GraphExecutionError(f"unknown node scheduled: {name!r}")
                 try:
-                    outputs.append((name, node(snapshot)))
+                    outputs.append((name, node(node_input)))
                 except Interrupt as signal:
                     paused = (name, signal.payload)
                     break
@@ -173,32 +189,63 @@ class CompiledGraph:
                 )
                 raise GraphInterrupted(thread_id, name, payload, state)
 
-            for _, update in outputs:
-                state = self.schema.apply(state, update)
+            for name, update in outputs:
+                try:
+                    state = self.schema.apply(state, update)
+                except GraphValidationError as exc:
+                    raise GraphValidationError(
+                        f"node {name!r} returned an invalid update: {exc}"
+                    ) from exc
 
             step_number += 1
             next_frontier = self._after(frontier, state)
             yield Step(
                 number=step_number,
-                ran=frontier,
+                ran=tuple(
+                    item.node if isinstance(item, Send) else item for item in frontier
+                ),
                 state=dict(state),
                 updates=tuple(outputs),
             )
             self._save(thread_id, Checkpoint(step_number, dict(state), next_frontier))
             frontier = next_frontier
 
-    def _after(self, frontier: tuple[str, ...], state: dict[str, Any]) -> tuple[str, ...]:
+    def _task_input(
+        self,
+        item: FrontierItem,
+        snapshot: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
+        """Resolve a frontier entry into a node name and its private input."""
+        if not isinstance(item, Send):
+            return item, snapshot
+        if not isinstance(item.values, dict):
+            raise GraphExecutionError(
+                f"Send({item.node!r}) values must be a dict, "
+                f"got {type(item.values).__name__}"
+            )
+        return item.node, {**snapshot, **item.values}
+
+    def _after(
+        self,
+        frontier: tuple[FrontierItem, ...],
+        state: dict[str, Any],
+    ) -> tuple[FrontierItem, ...]:
         """Compute the next frontier, dropping the virtual END marker."""
-        following: list[str] = []
-        for name in frontier:
-            following.extend(resolve_next(name, state, self.edges))
-        return tuple(name for name in dict.fromkeys(following) if name != END)
+        following: list[FrontierItem] = []
+        for item in frontier:
+            source = item.node if isinstance(item, Send) else item
+            following.extend(resolve_next(source, state, self.edges))
+        return tuple(
+            entry
+            for entry in ordered_unique(following)
+            if not (isinstance(entry, str) and entry == END)
+        )
 
     def _load(
         self,
         inputs: dict[str, Any] | None,
         thread_id: str | None,
-    ) -> tuple[dict[str, Any], tuple[str, ...], int, PendingInterrupt | None]:
+    ) -> tuple[dict[str, Any], tuple[FrontierItem, ...], int, PendingInterrupt | None]:
         """Load a saved checkpoint, or build the initial state from inputs."""
         if thread_id is not None and self.checkpointer is not None:
             saved = self.checkpointer.load(thread_id)
@@ -207,7 +254,9 @@ class CompiledGraph:
 
         state = self.schema.apply({}, inputs or {})
         frontier = tuple(
-            name for name in resolve_next(START, state, self.edges) if name != END
+            entry
+            for entry in resolve_next(START, state, self.edges)
+            if not (isinstance(entry, str) and entry == END)
         )
         return state, frontier, 0, None
 
