@@ -47,6 +47,17 @@ class Append:
         return current + [incoming]
 
 
+class MaxValue:
+    """Reducer for numeric fields: keep the larger value."""
+
+    def merge(self, previous: Any, incoming: Any) -> Any:
+        if previous is None:
+            return incoming
+        if incoming is None:
+            return previous
+        return max(previous, incoming)
+
+
 @dataclass(frozen=True)
 class StateSchema:
     """Field name -> reducer. Frozen so a built graph cannot mutate its schema."""

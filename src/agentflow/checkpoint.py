@@ -11,12 +11,21 @@ from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
+class PendingInterrupt:
+    """A paused superstep: which node stopped and what it asked the human."""
+
+    node: str
+    payload: Any
+
+
+@dataclass(frozen=True)
 class Checkpoint:
-    """Snapshot of one completed superstep."""
+    """Snapshot of one completed superstep, or of a paused one."""
 
     step: int
     state: dict[str, Any]
     frontier: tuple[str, ...]
+    pending: PendingInterrupt | None = None
 
 
 class Checkpointer(Protocol):

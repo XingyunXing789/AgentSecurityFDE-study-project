@@ -11,6 +11,49 @@ agent orchestration, model evaluation, and AI security.
 - Prompt injection / jailbreak / data leakage defense ideas
 - Model evaluation and red-teaming basics
 
+## Current implementation: `agentflow`
+
+A small, readable reimplementation of a stateful graph orchestration core,
+kept deliberately separate from the reference projects. Layout:
+
+```
+src/agentflow/       layered orchestration core (one module per responsibility)
+  graph.py           StateGraph builder: nodes, edges, conditional edges, compile()
+  runtime.py         superstep executor: invoke / stream / resume
+  state.py           state schema and reducers: LastValue, Append, MaxValue
+  routing.py         edge kinds and next-node resolution
+  checkpoint.py      persistence protocol and in-memory checkpointer
+  security.py        prompt-injection guard: rule table + explainable scoring
+  errors.py          domain errors and control-flow signals
+examples/            runnable walkthroughs, one concept per file
+tests/               unittest suite covering all modules
+docs/architecture.md layered architecture, contracts and extension points
+```
+
+### Features
+- `StateGraph` builder with nodes, static edges, conditional edges, and a
+  one-time `compile()` validation step
+- Pregel-style superstep engine: sibling nodes share one state snapshot
+  and their updates merge through per-field reducers
+- Reducers: `LastValue` (overwrite), `Append` (list concatenation),
+  `MaxValue` (keep the larger number)
+- `invoke()` / `stream()` for final state or step-by-step observation
+- Human-in-the-loop: a node raises `Interrupt(payload)` to pause, the run
+  is checkpointed, `resume(thread_id, update)` merges the human decision
+  and re-runs the paused superstep
+- Prompt-injection guard: deterministic rule table with weighted scoring
+  (`scan_prompt`), usable as a graph node before the model call
+
+### Quick start
+```bash
+PYTHONPATH=src python examples/01_linear.py
+PYTHONPATH=src python examples/02_parallel.py
+PYTHONPATH=src python examples/03_human_in_the_loop.py
+PYTHONPATH=src python examples/04_security_guard.py
+
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
 ## Reference (ideas only, no code copied)
 - langchain-ai/langgraph — https://github.com/langchain-ai/langgraph
 - NVIDIA/NeMo-Guardrails — guardrail concepts

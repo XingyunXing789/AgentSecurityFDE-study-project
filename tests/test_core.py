@@ -112,5 +112,27 @@ class RuntimeTests(unittest.TestCase):
             graph.compile().invoke({"text": ""})
 
 
+class ReducerTests(unittest.TestCase):
+    def test_max_value_keeps_the_larger_number(self):
+        from agentflow import MaxValue
+
+        reducer = MaxValue()
+        self.assertEqual(reducer.merge(None, 5), 5)
+        self.assertEqual(reducer.merge(5, None), 5)
+        self.assertEqual(reducer.merge(5, 9), 9)
+        self.assertEqual(reducer.merge(9, 5), 9)
+        self.assertEqual(reducer.merge(9, 9), 9)
+
+    def test_max_value_merges_parallel_updates(self):
+        from agentflow import MaxValue
+
+        graph = StateGraph({"score": MaxValue})
+        graph.add_node("low", lambda state: {"score": 10})
+        graph.add_node("high", lambda state: {"score": 80})
+        graph.add_edge(START, "low").add_edge(START, "high")
+        graph.add_edge("low", END).add_edge("high", END)
+        self.assertEqual(graph.compile().invoke({"score": 0}), {"score": 80})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,16 +1,30 @@
 """The compiled graph executor: a Pregel-style superstep engine.
 
-Layer 3: depends on the leaf modules (state, routing) and on the persistence
-protocol. It never imports the builder (graph.py), so the dependency arrow
-always points downward.
+Layer 3: depends on the leaf modules (errors, state, routing) and on the
+persistence protocol. It never imports the builder (graph.py), so the
+dependency arrow always points downward.
 
 Contracts
 ---------
 CompiledGraph.invoke(inputs) -> final state
 CompiledGraph.stream(inputs) -> iterator of Step events
+CompiledGraph.resume(thread_id, update) -> final state
+CompiledGraph.resume_stream(thread_id, update) -> iterator of Step events
+
+Superstep invariant
+-------------------
 A node sees the state at the START of its superstep. Sibling nodes in the
 same superstep cannot see each other's updates; updates are merged after
-all sibling nodes finish. That is the key invariant to learn here.
+all sibling nodes finish.
+
+Interrupt invariant
+-------------------
+A node may pause the whole run by raising Interrupt(payload). The engine
+saves a checkpoint that marks the pending node and payload, then raises
+GraphInterrupted to the caller. Any updates from sibling nodes of that
+superstep are discarded (rolled back), and resume(thread_id, update) merges
+the human update and re-runs the whole paused superstep from its first node.
+So nodes should stay side-effect free until their superstep commits.
 """
 
 from __future__ import annotations
@@ -18,8 +32,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
-from .checkpoint import Checkpoint, Checkpointer
-from .errors import GraphExecutionError
+from .checkpoint import Checkpoint, Checkpointer, PendingInterrupt
+from .errors import GraphExecutionError, GraphInterrupted, Interrupt
 from .routing import END, START, EdgeSet, resolve_next
 from .state import StateSchema
 
@@ -52,8 +66,12 @@ class CompiledGraph:
         config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run to completion and return the final state."""
-        state, _, _ = self._resume_or_start(inputs, (config or {}).get("thread_id"))
-        for step in self.stream(inputs, config):
+        config = config or {}
+        thread_id = config.get("thread_id")
+        state, frontier, step_number, pending = self._load(inputs, thread_id)
+        if pending is not None:
+            raise self._paused(thread_id, pending, state)
+        for step in self._run(state, frontier, step_number, thread_id):
             state = step.state
         return state
 
@@ -65,8 +83,43 @@ class CompiledGraph:
         """Run and yield a Step after every superstep."""
         config = config or {}
         thread_id = config.get("thread_id")
-        state, frontier, step_number = self._resume_or_start(inputs, thread_id)
+        state, frontier, step_number, pending = self._load(inputs, thread_id)
+        if pending is not None:
+            raise self._paused(thread_id, pending, state)
+        yield from self._run(state, frontier, step_number, thread_id)
 
+    def resume(
+        self,
+        thread_id: str,
+        update: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Apply a human update to a paused thread and run to completion."""
+        final: dict[str, Any] | None = None
+        for step in self.resume_stream(thread_id, update):
+            final = step.state
+        if final is None:
+            return self._require_checkpoint(thread_id).state
+        return final
+
+    def resume_stream(
+        self,
+        thread_id: str,
+        update: dict[str, Any] | None = None,
+    ) -> Iterator[Step]:
+        """Continue a paused thread, applying ``update`` before re-running."""
+        saved = self._require_checkpoint(thread_id)
+        state = dict(saved.state)
+        if update:
+            state = self.schema.apply(state, update)
+        yield from self._run(state, saved.frontier, saved.step, thread_id)
+
+    def _run(
+        self,
+        state: dict[str, Any],
+        frontier: tuple[str, ...],
+        step_number: int,
+        thread_id: str | None,
+    ) -> Iterator[Step]:
         while frontier:
             if step_number >= MAX_STEPS:
                 raise GraphExecutionError(
@@ -75,31 +128,48 @@ class CompiledGraph:
 
             snapshot = dict(state)
             updates: list[dict[str, Any]] = []
+            paused: tuple[str, Any] | None = None
             for name in frontier:
                 node = self.nodes.get(name)
                 if node is None:
                     raise GraphExecutionError(f"unknown node scheduled: {name!r}")
                 try:
-                    update = node(snapshot)
+                    updates.append(node(snapshot))
+                except Interrupt as signal:
+                    paused = (name, signal.payload)
+                    break
                 except Exception as exc:
                     raise GraphExecutionError(
                         f"node {name!r} failed at step {step_number}: {exc}"
                     ) from exc
-                updates.append(update)
+
+            if paused is not None:
+                name, payload = paused
+                if thread_id is None or self.checkpointer is None:
+                    raise GraphExecutionError(
+                        f"node {name!r} raised Interrupt, but no checkpointer or "
+                        "thread_id was given; compile(checkpointer=...) and pass "
+                        "config={'thread_id': ...} so the run can be resumed"
+                    )
+                self.checkpointer.save(
+                    thread_id,
+                    Checkpoint(
+                        step_number,
+                        dict(state),
+                        frontier,
+                        PendingInterrupt(name, payload),
+                    ),
+                )
+                raise GraphInterrupted(thread_id, name, payload, state)
 
             for update in updates:
                 state = self.schema.apply(state, update)
 
             step_number += 1
+            next_frontier = self._after(frontier, state)
             yield Step(number=step_number, ran=frontier, state=dict(state))
-
-            if self.checkpointer is not None and thread_id is not None:
-                self.checkpointer.save(
-                    thread_id,
-                    Checkpoint(step_number, dict(state), self._after(frontier, state)),
-                )
-
-            frontier = self._after(frontier, state)
+            self._save(thread_id, Checkpoint(step_number, dict(state), next_frontier))
+            frontier = next_frontier
 
     def _after(self, frontier: tuple[str, ...], state: dict[str, Any]) -> tuple[str, ...]:
         """Compute the next frontier, dropping the virtual END marker."""
@@ -108,18 +178,41 @@ class CompiledGraph:
             following.extend(resolve_next(name, state, self.edges))
         return tuple(name for name in dict.fromkeys(following) if name != END)
 
-    def _resume_or_start(
+    def _load(
         self,
         inputs: dict[str, Any] | None,
         thread_id: str | None,
-    ) -> tuple[dict[str, Any], tuple[str, ...], int]:
+    ) -> tuple[dict[str, Any], tuple[str, ...], int, PendingInterrupt | None]:
+        """Load a saved checkpoint, or build the initial state from inputs."""
         if thread_id is not None and self.checkpointer is not None:
             saved = self.checkpointer.load(thread_id)
             if saved is not None:
-                return dict(saved.state), saved.frontier, saved.step
+                return dict(saved.state), saved.frontier, saved.step, saved.pending
 
         state = self.schema.apply({}, inputs or {})
         frontier = tuple(
             name for name in resolve_next(START, state, self.edges) if name != END
         )
-        return state, frontier, 0
+        return state, frontier, 0, None
+
+    def _require_checkpoint(self, thread_id: str) -> Checkpoint:
+        if self.checkpointer is None:
+            raise GraphExecutionError(
+                "resume() needs a compiled graph with a checkpointer"
+            )
+        saved = self.checkpointer.load(thread_id)
+        if saved is None:
+            raise GraphExecutionError(f"no checkpoint saved for thread {thread_id!r}")
+        return saved
+
+    def _paused(
+        self,
+        thread_id: str | None,
+        pending: PendingInterrupt,
+        state: dict[str, Any],
+    ) -> GraphInterrupted:
+        return GraphInterrupted(thread_id or "", pending.node, pending.payload, state)
+
+    def _save(self, thread_id: str | None, checkpoint: Checkpoint) -> None:
+        if thread_id is not None and self.checkpointer is not None:
+            self.checkpointer.save(thread_id, checkpoint)
