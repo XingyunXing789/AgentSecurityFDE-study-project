@@ -10,6 +10,7 @@ CompiledGraph.invoke(inputs) -> final state
 CompiledGraph.stream(inputs) -> iterator of Step events
 CompiledGraph.resume(thread_id, update) -> final state
 CompiledGraph.resume_stream(thread_id, update) -> iterator of Step events
+CompiledGraph.history(thread_id) -> tuple of every saved Checkpoint
 Step.updates -> (node name, raw update dict) pairs from one superstep
 
 Superstep invariant
@@ -134,6 +135,14 @@ class CompiledGraph:
         if update:
             state = self.schema.apply(state, update)
         yield from self._run(state, saved.frontier, saved.step, thread_id)
+
+    def history(self, thread_id: str) -> tuple[Checkpoint, ...]:
+        """Return every checkpoint saved for ``thread_id``, oldest first."""
+        if self.checkpointer is None:
+            raise GraphExecutionError(
+                "history() needs a compiled graph with a checkpointer"
+            )
+        return self.checkpointer.history(thread_id)
 
     def _run(
         self,

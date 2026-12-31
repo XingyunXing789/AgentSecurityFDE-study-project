@@ -31,21 +31,31 @@ class Checkpoint:
 
 
 class Checkpointer(Protocol):
-    """Storage contract. Any backend must implement these two methods."""
+    """Storage contract: latest snapshot plus append-only history."""
 
     def load(self, thread_id: str) -> Checkpoint | None: ...
 
     def save(self, thread_id: str, checkpoint: Checkpoint) -> None: ...
 
+    def history(self, thread_id: str) -> tuple[Checkpoint, ...]: ...
+
 
 class MemoryCheckpointer:
-    """Process-local checkpointer, useful for tests and demos."""
+    """Process-local checkpointer, useful for tests and demos.
+
+    Every save is appended to the thread's history, so load() is simply the
+    last entry. The history is the audit trail a run can be inspected from.
+    """
 
     def __init__(self) -> None:
-        self._items: dict[str, Checkpoint] = {}
+        self._items: dict[str, list[Checkpoint]] = {}
 
     def load(self, thread_id: str) -> Checkpoint | None:
-        return self._items.get(thread_id)
+        items = self._items.get(thread_id)
+        return items[-1] if items else None
 
     def save(self, thread_id: str, checkpoint: Checkpoint) -> None:
-        self._items[thread_id] = checkpoint
+        self._items.setdefault(thread_id, []).append(checkpoint)
+
+    def history(self, thread_id: str) -> tuple[Checkpoint, ...]:
+        return tuple(self._items.get(thread_id, ()))

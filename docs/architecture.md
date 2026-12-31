@@ -31,11 +31,11 @@ the moment the architecture becomes hard to maintain.
 | --- | --- | --- | --- | --- |
 | `state.py` | Merge field updates | old state + node update | new state | pure; rejects unknown fields |
 | `routing.py` | Decide next tasks | current state + edges | ordered names and/or `Send` tasks | pure; static and conditional are exclusive; names dedupe, `Send` tasks never do |
-| `checkpoint.py` | Persist snapshots | thread id + checkpoint | saved/loaded snapshot | runtime knows only the protocol |
-| `backends.py` | Concrete storage backends | thread id + checkpoint | JSON file per thread | atomic replace; thread ids cannot escape the directory |
+| `checkpoint.py` | Persist snapshots and their history | thread id + checkpoint | latest snapshot, full history | runtime knows only the protocol; history is append-only |
+| `backends.py` | Concrete storage backends | thread id + checkpoint | JSON file per thread | atomic replace; history survives restarts; thread ids cannot escape the directory |
 | `security.py` | Score prompts for injection risk | prompt text | `GuardResult` | pure; every verdict lists matched rules |
-| `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state | siblings share one state snapshot; `Send` values stay private to one task |
-| `graph.py` | Build and validate | node/edge declarations | `CompiledGraph` | validation happens once, at compile; retry wraps nodes here, not in the runtime |
+| `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state / history | siblings share one state snapshot; `Send` values stay private to one task |
+| `graph.py` | Build and validate | node/edge declarations, subgraphs | `CompiledGraph` | validation happens once, at compile; retry and subgraphs wrap nodes here, not in the runtime |
 | `errors.py` | Typed failures | - | exceptions | leaves only; any layer may import |
 
 ## Superstep model
@@ -129,6 +129,55 @@ call `resume(thread_id, update)` to continue a paused thread. Thread ids
 are sanitised into safe file names, so untrusted ids cannot escape the
 storage directory.
 
+## Subgraph composition (a graph as a node)
+
+`add_node(name, compiled_graph)` accepts a `CompiledGraph`. The builder
+wraps it into a plain node callable, so the executor never learns about
+nesting: a subgraph is executed by its own already-compiled runtime.
+
+```
+parent state {text, findings: Append, verdict}
+      |
+   prepare -> check = wrapper(compiled triage) -> decide -> END
+                        |
+                        +-- in:  {text, findings}  (fields triage declares)
+                        +-- run triage supersteps: scan -> note
+                        +-- out: {text, findings, scratch}
+                                  |        |        |
+                       LastValue   Append delta   private -> dropped
+```
+
+Contract for a shared field (declared in both schemas):
+
+- `Append` on both sides: the subgraph receives the parent's current list
+  as its starting point and the parent receives only the entries the
+  subgraph appended after it, so nothing is counted twice.
+- `LastValue` on both sides: the parent receives the subgraph's final
+  value.
+- Any other combination is rejected by `compile()` before anything runs.
+- A field only the subgraph declares is scratch space and is never merged
+  into the parent state.
+
+Limitation: a subgraph runs as one node call without a thread id, so an
+`Interrupt` inside it is reported as a failure of the subgraph node
+instead of pausing the parent run.
+
+## Checkpoint history
+
+The `Checkpointer` protocol has three methods now: `load`, `save` and
+`history`. `save` appends a snapshot; `load` is the last one; `history`
+returns the whole trail oldest-first. `CompiledGraph.history(thread_id)`
+exposes it, which turns every thread into an audit trail:
+
+```
+step 1 draft        -> step 1 draft (pending review) -> step 2 review -> END
+                          ^ paused, rolled back           ^ resumed
+```
+
+`MemoryCheckpointer` keeps the trail in a list. `JsonFileCheckpointer`
+writes `{"latest": ..., "history": [...]}` atomically, still reads legacy
+single-checkpoint files, and the history survives a new process.
+
 ## Compile-time validation
 
 `compile()` is the only gate a blueprint passes through, so every mistake
@@ -141,6 +190,11 @@ that can be caught statically is caught there:
   registration raises instead of silently replacing the first
 - every target named in a conditional `path_map` must be a node or `END`
 - there must be at least one entry from `START`
+- every node must be reachable from `START`; a dead node is rejected. A
+  conditional edge without a `path_map` is treated as able to reach any
+  node, so the check never rejects a graph that can run
+- for a subgraph node, every field shared with the parent must use the
+  same reducer family (both `Append` or both `LastValue`)
 
 Dynamic targets from a router without a `path_map` (including `Send`) can
 only be checked at runtime, where the executor reports unknown nodes.
@@ -151,8 +205,10 @@ only be checked at runtime, where the executor reports unknown nodes.
 - New routing rule: add a pure helper in `routing.py`.
 - New storage backend: add a class in `backends.py` implementing the
   `Checkpointer` protocol; the runtime does not change.
-- New execution feature (streaming modes, subgraphs): change `runtime.py`
+- New execution feature (for example streaming modes): change `runtime.py`
   only, then extend the public API in `__init__.py`.
+- New composition feature (for example a subgraph as an edge target): wrap
+  or validate it in `graph.py`; the runtime stays unaware.
 - New node-level resilience (timeout, retry, caching): wrap the node
   callable in `graph.py`, keep the runtime unaware.
 - New injection pattern: append a `Rule` to `RULES` in `security.py`.
@@ -164,7 +220,9 @@ snapshot isolation, dynamic fan-out via `Send` with private per-task input,
 per-field reducers (`LastValue`, `Append`, `MaxValue`), step streaming with
 per-node updates, checkpoint save/resume, human-in-the-loop interrupts,
 node retry policies, JSON file checkpoints, prompt-injection guard,
-compile-time validation (including `path_map` targets) and a loop guard.
+compile-time validation (including `path_map` targets and reachability),
+subgraph composition with reducer compatibility checks, checkpoint history,
+and a loop guard.
 
-Not implemented yet: subgraphs, multiple streaming modes. These are
-deliberate next steps, each with one clear home in the table above.
+Not implemented yet: multiple streaming modes. That is the deliberate next
+step; it lives in `runtime.py` only.

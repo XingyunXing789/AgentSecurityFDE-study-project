@@ -18,11 +18,11 @@ kept deliberately separate from the reference projects. Layout:
 
 ```
 src/agentflow/       layered orchestration core (one module per responsibility)
-  graph.py           StateGraph builder: nodes, edges, conditional edges, retry, compile()
-  runtime.py         superstep executor: invoke / stream / resume
+  graph.py           StateGraph builder: nodes, edges, conditional edges, retry, subgraphs, compile()
+  runtime.py         superstep executor: invoke / stream / resume / history
   state.py           state schema and reducers: LastValue, Append, MaxValue
   routing.py         edge kinds, Send dynamic tasks, next-node resolution
-  checkpoint.py      persistence protocol and in-memory checkpointer
+  checkpoint.py      persistence protocol, in-memory checkpointer, checkpoint history
   backends.py        concrete persistence backends: JsonFileCheckpointer
   security.py        prompt-injection guard: rule table + explainable scoring
   errors.py          domain errors and control-flow signals
@@ -57,6 +57,16 @@ docs/architecture.md layered architecture, contracts and extension points
 - Durable checkpoints: `JsonFileCheckpointer` keeps each thread on disk so
   a new process can resume it; it implements the same protocol as the
   in-memory store, so the runtime does not change
+- Subgraph composition: `add_node(name, compiled_graph)` wraps a compiled
+  graph as an ordinary node. Shared fields must use the same reducer
+  family on both sides: `Append` on both folds only the entries the
+  subgraph added, `LastValue` on both passes the final value back;
+  subgraph-private fields never leave the subgraph
+- Reachability validation at compile: a node that no edge from `START`
+  can reach is rejected instead of silently never running
+- Checkpoint history: every saved snapshot is appended, and
+  `CompiledGraph.history(thread_id)` returns the thread's audit trail
+  (memory and JSON backends; legacy single-checkpoint files still load)
 
 ### Quick start
 ```bash
@@ -66,6 +76,7 @@ PYTHONPATH=src python examples/03_human_in_the_loop.py
 PYTHONPATH=src python examples/04_security_guard.py
 PYTHONPATH=src python examples/05_safe_agent.py
 PYTHONPATH=src python examples/06_dynamic_fanout.py
+PYTHONPATH=src python examples/07_subgraphs.py
 
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```

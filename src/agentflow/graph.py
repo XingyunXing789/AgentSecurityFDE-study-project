@@ -19,7 +19,19 @@ and a target may be END. START is never a target and END is never a source.
 A node may have static edges or one conditional edge, not both, and not two
 conditional registrations: the second one is rejected instead of silently
 replacing the first. Every target named in a conditional path_map must also
-exist, so a typo fails at compile time instead of at runtime.
+exist, so a typo fails at compile time instead of at runtime. Every node
+must be reachable from START, so a dead node fails at compile time instead
+of silently never running.
+
+Subgraph composition
+--------------------
+add_node(name, subgraph) accepts a CompiledGraph and wraps it as a node:
+the parent state restricted to the subgraph's schema is passed in, the
+subgraph runs to completion, and its result is folded back into the parent.
+A field shared by both schemas must use the same reducer family on both
+sides: Append on both (the parent receives only the entries the subgraph
+added) or LastValue on both (the parent receives the final value). Fields
+private to the subgraph are dropped, so a subgraph can keep scratch state.
 
 Retry policy
 ------------
@@ -31,6 +43,7 @@ callable. Interrupt is control flow, not a failure, so it is never retried.
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isclass
@@ -40,7 +53,7 @@ from .checkpoint import Checkpointer
 from .errors import GraphExecutionError, GraphValidationError, Interrupt
 from .routing import END, START, ConditionalEdge, EdgeSet
 from .runtime import CompiledGraph, NodeFn
-from .state import Channel, LastValue, StateSchema
+from .state import Append, Channel, LastValue, StateSchema
 
 
 @dataclass(frozen=True)
@@ -79,6 +92,43 @@ def _with_retry(name: str, fn: NodeFn, policy: RetryPolicy) -> NodeFn:
     return wrapped
 
 
+def _subgraph_node(name: str, graph: CompiledGraph, parent: StateSchema) -> NodeFn:
+    """Adapt a compiled graph into an ordinary node callable of the parent.
+
+    Input: the parent state restricted to fields the subgraph declares.
+    Output: for every subgraph field, the value to merge into the parent.
+    When both sides use Append only the newly appended entries are returned.
+    """
+
+    def run(state: dict[str, Any]) -> dict[str, Any]:
+        shared = {key: state[key] for key in graph.schema.fields if key in state}
+        try:
+            result = graph.invoke(shared)
+        except GraphExecutionError as exc:
+            raise GraphExecutionError(f"subgraph node {name!r} failed: {exc}") from exc
+        except GraphValidationError as exc:
+            raise GraphValidationError(
+                f"subgraph node {name!r} returned an invalid update: {exc}"
+            ) from exc
+        update: dict[str, Any] = {}
+        for key in graph.schema.fields:
+            # Fields private to the subgraph are scratch space: never merge.
+            if key not in parent.fields or key not in result:
+                continue
+            if key not in state:
+                update[key] = result[key]
+            elif isinstance(parent.fields[key], Append):
+                before = list(state[key] or [])
+                after = list(result[key] or [])
+                update[key] = after[len(before):]
+            else:
+                update[key] = result[key]
+        return update
+
+    run.__name__ = name
+    return run
+
+
 @dataclass
 class StateGraph:
     """Mutable blueprint. Not executable until compile() is called."""
@@ -87,6 +137,7 @@ class StateGraph:
     _nodes: dict[str, NodeFn] = field(default_factory=dict)
     _static: dict[str, list[str]] = field(default_factory=dict)
     _conditional: dict[str, ConditionalEdge] = field(default_factory=dict)
+    _subgraphs: dict[str, CompiledGraph] = field(default_factory=dict)
 
     def __init__(
         self,
@@ -108,6 +159,7 @@ class StateGraph:
         self._nodes = {}
         self._static = {}
         self._conditional = {}
+        self._subgraphs = {}
 
     def add_node(
         self,
@@ -117,7 +169,9 @@ class StateGraph:
     ) -> "StateGraph":
         """Register a node. With one argument the function name is used.
 
-        ``retry`` wraps the function at build time; the runtime stays unaware.
+        ``fn`` may also be a compiled subgraph, which is wrapped into a
+        plain node callable so the runtime never learns about nesting.
+        ``retry`` wraps the callable at build time; the runtime stays unaware.
         """
         if fn is None:
             if not callable(name):
@@ -128,9 +182,14 @@ class StateGraph:
             raise GraphValidationError(f"{name!r} is reserved")
         if name in self._nodes:
             raise GraphValidationError(f"duplicate node name: {name!r}")
-        if not callable(fn):
+        if isinstance(fn, CompiledGraph):
+            self._subgraphs[name] = fn
+            node: NodeFn = _subgraph_node(name, fn, self.schema)
+        elif callable(fn):
+            node = fn
+        else:
             raise GraphValidationError(f"node {name!r} is not callable")
-        self._nodes[name] = _with_retry(name, fn, retry) if retry is not None else fn
+        self._nodes[name] = _with_retry(name, node, retry) if retry is not None else node
         return self
 
     def add_edge(self, source: str, target: str) -> "StateGraph":
@@ -193,8 +252,47 @@ class StateGraph:
                         f"path_map for {source!r} maps {key!r} to "
                         f"unknown node {target!r}"
                     )
+        for name, sub in self._subgraphs.items():
+            for key, sub_channel in sub.schema.fields.items():
+                parent_channel = self.schema.fields.get(key)
+                if parent_channel is None:
+                    continue
+                if isinstance(parent_channel, Append) != isinstance(sub_channel, Append):
+                    raise GraphValidationError(
+                        f"subgraph node {name!r} shares field {key!r} with an "
+                        "incompatible reducer: use Append on both sides or "
+                        "LastValue on both sides"
+                    )
         if not self._has_entry():
             raise GraphValidationError("graph has no path from START")
+        unreachable = sorted(nodes - self._reachable_nodes())
+        if unreachable:
+            raise GraphValidationError(
+                f"node(s) unreachable from START: {unreachable}; "
+                "add an edge that reaches them"
+            )
 
     def _has_entry(self) -> bool:
         return START in self._conditional or bool(self._static.get(START))
+
+    def _reachable_nodes(self) -> set[str]:
+        """Nodes reachable from START. A conditional edge without path_map is
+        treated as able to reach any node, so the check never rejects a
+        graph that can actually run."""
+        nodes = set(self._nodes)
+        outgoing: dict[str, set[str]] = {}
+        for source, targets in self._static.items():
+            outgoing.setdefault(source, set()).update(targets)
+        for source, route in self._conditional.items():
+            if route.path_map is None:
+                outgoing.setdefault(source, set()).update(nodes)
+            else:
+                outgoing.setdefault(source, set()).update(route.path_map.values())
+        seen: set[str] = set()
+        queue = deque([START])
+        while queue:
+            for target in outgoing.get(queue.popleft(), ()):
+                if target in nodes and target not in seen:
+                    seen.add(target)
+                    queue.append(target)
+        return seen
