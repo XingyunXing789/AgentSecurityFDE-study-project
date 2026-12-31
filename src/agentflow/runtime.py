@@ -362,4 +362,12 @@ class CompiledGraph:
 
     def _save(self, thread_id: str | None, checkpoint: Checkpoint) -> None:
         if thread_id is not None and self.checkpointer is not None:
-            self.checkpointer.save(thread_id, checkpoint)
+            # Deep copy into storage: the archived snapshot must stay frozen
+            # even if the live state keeps changing.
+            frozen = Checkpoint(
+                checkpoint.step,
+                copy.deepcopy(checkpoint.state),
+                checkpoint.frontier,
+                checkpoint.pending,
+            )
+            self.checkpointer.save(thread_id, frozen)
