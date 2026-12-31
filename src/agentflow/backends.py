@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .checkpoint import Checkpoint, PendingInterrupt
+from .errors import GraphExecutionError
 from .routing import Send
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -123,5 +124,16 @@ class JsonFileCheckpointer:
         entries.append(_encode_checkpoint(checkpoint))
         payload = {"latest": entries[-1], "history": entries}
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        try:
+            text = json.dumps(payload, indent=2)
+        except (TypeError, ValueError) as exc:
+            # Fail with a domain error that names the thread, instead of a
+            # raw TypeError from deep inside the json module.
+            raise GraphExecutionError(
+                f"checkpoint for thread {thread_id!r} is not JSON-serializable: "
+                f"{exc}. State values, Send values and Interrupt payloads "
+                "stored on disk must be JSON-safe (use lists, dicts, strings, "
+                "numbers, booleans or None)"
+            ) from exc
+        tmp.write_text(text, encoding="utf-8")
         tmp.replace(path)

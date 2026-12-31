@@ -195,6 +195,48 @@ Limitation: a subgraph runs as one node call without a thread id, so an
 `Interrupt` inside it is reported as a failure of the subgraph node
 instead of pausing the parent run.
 
+## Enforced snapshot isolation
+
+The superstep invariant used to be a documented assumption: "a node sees
+the state at the START of its superstep". Nothing stopped a node from
+mutating its input dict in place — and because siblings shared one
+`snapshot` object, such a mutation leaked into sibling inputs mid-run,
+survived an Interrupt rollback (which only discards returned updates), and
+aliases the nested lists stored in checkpoints, letting later steps
+retroactively corrupt the audit history.
+
+Four deep-copy boundaries now make the invariant mechanical:
+
+```
+shared state --deepcopy--> per-node input   (siblings cannot touch each other)
+live state   --deepcopy--> checkpoint state (history is frozen)
+saved state  --deepcopy--> resumed state    (old snapshots stay put)
+live state   --deepcopy--> Step.state       (emitted events are snapshots)
+```
+
+Tests in `tests/test_isolation.py` prove each boundary: a node that writes
+`state["text"] = ...` and `state["items"].append(...)` in place changes
+nothing observable — not in siblings, not after a rollback, not in any
+history entry.
+
+## Resume and input semantics
+
+- `resume(thread_id, update)` is only valid on a paused thread. On a
+  mid-run thread (checkpoint exists, no pending interrupt, frontier not
+  empty) it fails with "not paused (mid-run): call invoke(...)..."; on a
+  finished thread it fails with "already finished". No silent no-ops.
+- `invoke(inputs, {'thread_id': t})` on a thread that already has a
+  checkpoint rejects non-empty `inputs` ("these inputs would be silently
+  ignored"); empty inputs continue the thread, which is how a paused
+  thread re-raises `GraphInterrupted` and how a mid-run thread continues.
+
+## Clear persistence failures
+
+`JsonFileCheckpointer.save` wraps `json.dumps` failures into
+`GraphExecutionError` naming the thread and listing what is JSON-safe, so
+a node that puts a `set` into the state fails with an explainable error
+instead of a raw `TypeError` from inside the json module.
+
 ## Checkpoint timing and step zero
 
 Two rules make checkpoints trustworthy under partial observation:
@@ -279,8 +321,10 @@ per-node updates, checkpoint save/resume, human-in-the-loop interrupts,
 node retry policies, JSON file checkpoints, prompt-injection guard,
 compile-time validation (including `path_map` targets and reachability),
 subgraph composition with reducer compatibility checks, checkpoint history,
-enforced compile-time immutability, checkpoint-before-yield timing, router
-error wrapping, output redaction, and a loop guard.
+enforced compile-time immutability, enforced snapshot isolation, precise
+resume/input semantics, clear persistence failures,
+checkpoint-before-yield timing, router error wrapping, output redaction,
+and a loop guard.
 
 Not implemented yet: multiple streaming modes. That is the deliberate next
 step; it lives in `runtime.py` only.

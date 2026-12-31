@@ -12,6 +12,8 @@ CompiledGraph.resume(thread_id, update) -> final state
 CompiledGraph.resume_stream(thread_id, update) -> iterator of Step events
 CompiledGraph.history(thread_id) -> tuple of every saved Checkpoint
 Step.updates -> (node name, raw update dict) pairs from one superstep
+CompiledGraph.history(thread_id) -> every saved snapshot, deep-copied, so
+no later run can retroactively change an archived checkpoint
 
 Checkpoint timing invariant
 ---------------------------
@@ -30,7 +32,10 @@ Superstep invariant
 -------------------
 A node sees the state at the START of its superstep. Sibling nodes in the
 same superstep cannot see each other's updates; updates are merged after
-all sibling nodes finish.
+all sibling nodes finish. Isolation is enforced, not assumed: every node
+receives a deep copy of the snapshot, so mutating the input dict (or any
+nested list in it) can never leak into siblings, into the shared state,
+or into an already saved checkpoint.
 
 Interrupt invariant
 -------------------
@@ -52,6 +57,7 @@ field normally uses Append.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping
 
@@ -144,7 +150,18 @@ class CompiledGraph:
     ) -> Iterator[Step]:
         """Continue a paused thread, applying ``update`` before re-running."""
         saved = self._require_checkpoint(thread_id)
-        state = dict(saved.state)
+        if saved.pending is None:
+            if saved.frontier:
+                raise GraphExecutionError(
+                    f"thread {thread_id!r} is not paused (mid-run): call "
+                    "invoke({}, {'thread_id': ...}) to continue it; resume() "
+                    "is only for threads waiting on an Interrupt"
+                )
+            raise GraphExecutionError(
+                f"thread {thread_id!r} already finished; there is nothing to "
+                "resume. Start a new thread_id or re-invoke it to run again"
+            )
+        state = copy.deepcopy(saved.state)
         if update:
             state = self.schema.apply(state, update)
         yield from self._run(state, saved.frontier, saved.step, thread_id)
@@ -229,7 +246,9 @@ class CompiledGraph:
                 ran=tuple(
                     item.node if isinstance(item, Send) else item for item in frontier
                 ),
-                state=dict(state),
+                # A deep copy keeps every emitted Step a frozen snapshot:
+                # later supersteps cannot retroactively change it.
+                state=copy.deepcopy(state),
                 updates=tuple(outputs),
             )
             frontier = next_frontier
@@ -241,13 +260,15 @@ class CompiledGraph:
     ) -> tuple[str, dict[str, Any]]:
         """Resolve a frontier entry into a node name and its private input."""
         if not isinstance(item, Send):
-            return item, snapshot
+            # Deep copy: a node that mutates its input in place must not be
+            # able to touch the snapshot its siblings are reading.
+            return item, copy.deepcopy(snapshot)
         if not isinstance(item.values, dict):
             raise GraphExecutionError(
                 f"Send({item.node!r}) values must be a dict, "
                 f"got {type(item.values).__name__}"
             )
-        return item.node, {**snapshot, **item.values}
+        return item.node, copy.deepcopy({**snapshot, **item.values})
 
     def _next(
         self,
@@ -297,7 +318,19 @@ class CompiledGraph:
         if thread_id is not None and self.checkpointer is not None:
             saved = self.checkpointer.load(thread_id)
             if saved is not None:
-                return dict(saved.state), saved.frontier, saved.step, saved.pending
+                if inputs:
+                    raise GraphValidationError(
+                        f"thread {thread_id!r} already has a checkpoint, so "
+                        "these inputs would be silently ignored; pass "
+                        "inputs={{}} (or None) to continue the thread, or "
+                        "use a fresh thread_id to start over"
+                    )
+                return (
+                    copy.deepcopy(saved.state),
+                    copy.deepcopy(saved.frontier),
+                    saved.step,
+                    saved.pending,
+                )
 
         state = self.schema.apply({}, inputs or {})
         frontier = tuple(

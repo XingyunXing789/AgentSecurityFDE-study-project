@@ -81,6 +81,17 @@ docs/architecture.md layered architecture, contracts and extension points
   tokens, emails, Chinese ID numbers and phone numbers with
   `[REDACTED:<rule>]` and reports which rules fired — pair it with
   `scan_prompt` for guards on both the way in and the way out
+- Enforced snapshot isolation: every node receives a deep copy of the
+  superstep snapshot, every emitted `Step` and every saved checkpoint is
+  deep-copied, so in-place mutation of an input dict (or any nested list)
+  can never leak into siblings, the shared state or the audit history
+- Precise resume/input semantics: `resume()` on a thread that is not
+  paused fails with a message that says what to do instead (`invoke` for
+  mid-run, new thread for finished); passing non-empty inputs to a thread
+  that already has a checkpoint is rejected instead of silently ignored
+- Clear persistence failures: `JsonFileCheckpointer` reports a
+  non-JSON-serializable checkpoint as a `GraphExecutionError` naming the
+  thread, not a raw `TypeError` from inside the json module
 
 ### Quick start
 ```bash
