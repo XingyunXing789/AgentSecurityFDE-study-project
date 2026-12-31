@@ -1,6 +1,14 @@
-"""Prompt-injection guard: deterministic and explainable risk scoring.
+"""Guardrails: prompt-injection scoring at the entry and redaction at the exit.
 
 Leaf module: pure functions, no dependency on graphs, nodes or runtime.
+
+Two directions of defense
+-------------------------
+scan_prompt(text) guards what goes INTO a model: untrusted text may try to
+override instructions. redact(text) guards what comes OUT of it: a model or
+tool result may echo secrets and personal data back to the user. Both use
+the same shape of explanation: a table of named regex rules and a result
+object that lists exactly which rules fired.
 
 Why rules instead of a model
 ----------------------------
@@ -18,6 +26,9 @@ GuardResult.allowed
     True when the prompt may continue to the model.
 GuardResult.matched / reasons
     Every rule that fired, in rule-table order, for logging and review.
+redact(text) -> Redaction
+    Pure function that replaces every match of REDACT_RULES with
+    "[REDACTED:<rule name>]". Redaction.matched lists the rules that fired.
 """
 
 from __future__ import annotations
@@ -106,6 +117,50 @@ RULES: tuple[Rule, ...] = (
         "asks for encoding tricks often used to hide payloads",
     ),
 )
+
+
+@dataclass(frozen=True)
+class RedactRule:
+    """One named secret or personal-data pattern to mask."""
+
+    name: str
+    pattern: re.Pattern[str]
+
+
+@dataclass(frozen=True)
+class Redaction:
+    """Outcome of redacting one piece of text."""
+
+    text: str
+    matched: tuple[str, ...]
+
+
+REDACT_RULES: tuple[RedactRule, ...] = (
+    RedactRule("api_key", re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b")),
+    RedactRule("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    RedactRule("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    RedactRule("bearer_token", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}")),
+    RedactRule(
+        "email",
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    ),
+    RedactRule("cn_id_card", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
+    RedactRule("cn_phone", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+)
+
+
+def redact(text: str) -> Redaction:
+    """Mask every secret or personal-data pattern in ``text``. Pure."""
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+
+    result = text
+    matched: list[str] = []
+    for rule in REDACT_RULES:
+        if rule.pattern.search(result):
+            matched.append(rule.name)
+            result = rule.pattern.sub(f"[REDACTED:{rule.name}]", result)
+    return Redaction(text=result, matched=tuple(matched))
 
 
 def scan_prompt(text: str) -> GuardResult:

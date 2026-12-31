@@ -24,7 +24,7 @@ src/agentflow/       layered orchestration core (one module per responsibility)
   routing.py         edge kinds, Send dynamic tasks, next-node resolution
   checkpoint.py      persistence protocol, in-memory checkpointer, checkpoint history
   backends.py        concrete persistence backends: JsonFileCheckpointer
-  security.py        prompt-injection guard: rule table + explainable scoring
+  security.py        guardrails: prompt-injection scoring (entry) + redaction (exit)
   errors.py          domain errors and control-flow signals
 examples/            runnable walkthroughs, one concept per file
 tests/               unittest suite covering all modules
@@ -67,6 +67,20 @@ docs/architecture.md layered architecture, contracts and extension points
 - Checkpoint history: every saved snapshot is appended, and
   `CompiledGraph.history(thread_id)` returns the thread's audit trail
   (memory and JSON backends; legacy single-checkpoint files still load)
+- Enforced immutability: `compile()` wraps nodes, edge tables and schema
+  fields in read-only mappings, so a compiled graph cannot be edited by
+  accident or by a later blueprint change
+- Checkpoint timing: step 0 (input state + entry frontier) is saved before
+  the first superstep, and every later checkpoint is written before its
+  `Step` is yielded, so an early-stopping `stream()` consumer still leaves
+  a resumable thread behind
+- Router errors are domain errors: a router that raises `Interrupt` or any
+  other exception surfaces as `GraphExecutionError` naming the source,
+  never as a raw `Interrupt` escaping to the caller
+- Output redaction: `redact(text)` masks API keys, GitHub/AWS/Bearer
+  tokens, emails, Chinese ID numbers and phone numbers with
+  `[REDACTED:<rule>]` and reports which rules fired — pair it with
+  `scan_prompt` for guards on both the way in and the way out
 
 ### Quick start
 ```bash
@@ -77,6 +91,7 @@ PYTHONPATH=src python examples/04_security_guard.py
 PYTHONPATH=src python examples/05_safe_agent.py
 PYTHONPATH=src python examples/06_dynamic_fanout.py
 PYTHONPATH=src python examples/07_subgraphs.py
+PYTHONPATH=src python examples/08_output_redaction.py
 
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```

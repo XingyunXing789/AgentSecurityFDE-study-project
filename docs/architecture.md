@@ -33,9 +33,9 @@ the moment the architecture becomes hard to maintain.
 | `routing.py` | Decide next tasks | current state + edges | ordered names and/or `Send` tasks | pure; static and conditional are exclusive; names dedupe, `Send` tasks never do |
 | `checkpoint.py` | Persist snapshots and their history | thread id + checkpoint | latest snapshot, full history | runtime knows only the protocol; history is append-only |
 | `backends.py` | Concrete storage backends | thread id + checkpoint | JSON file per thread | atomic replace; history survives restarts; thread ids cannot escape the directory |
-| `security.py` | Score prompts for injection risk | prompt text | `GuardResult` | pure; every verdict lists matched rules |
+| `security.py` | Score prompts in, redact secrets out | prompt text / output text | `GuardResult` / `Redaction` | pure; every verdict lists matched rules |
 | `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state / history | siblings share one state snapshot; `Send` values stay private to one task |
-| `graph.py` | Build and validate | node/edge declarations, subgraphs | `CompiledGraph` | validation happens once, at compile; retry and subgraphs wrap nodes here, not in the runtime |
+| `graph.py` | Build and validate | node/edge declarations, subgraphs | `CompiledGraph` | validation happens once, at compile; the compiled graph is deeply read-only; retry and subgraphs wrap nodes here, not in the runtime |
 | `errors.py` | Typed failures | - | exceptions | leaves only; any layer may import |
 
 ## Superstep model
@@ -92,18 +92,51 @@ Rules that keep this simple and predictable:
 Invariant: nodes must stay side-effect free until their superstep commits,
 because a paused superstep is re-run in full after resume.
 
-## Security guard
+## Security guards: two directions
 
-`security.py` is a leaf module: rules are data (`RULES`), each rule has a
-name, a compiled regex, a weight and a reason. `scan_prompt(text)` returns
-`GuardResult(allowed, score, matched, reasons)`; a prompt is blocked when
-`score >= BLOCK_THRESHOLD`. Because the guard is a pure function, it drops
-into a graph as an ordinary node and routes with a conditional edge:
+`security.py` is a leaf module with two pure guard families of the same
+shape: a data table of named regex rules and a result object that lists
+exactly which rules fired.
+
+**Entry — `scan_prompt(text)`** guards what goes INTO a model. Rules in
+`RULES` carry a weight and a reason; the score is the sum of matched
+weights, and a prompt is blocked when `score >= BLOCK_THRESHOLD`:
 
 ```
-START -> scan -> (allowed) -> answer -> END
+START -> scan -> (allowed) -> answer -> leak_guard -> END
               -> (blocked) -> refuse -> END
 ```
+
+**Exit — `redact(text)`** guards what comes OUT. A model or a tool result
+can echo secrets and personal data back. `REDACT_RULES` covers API keys,
+GitHub tokens, AWS keys, Bearer tokens, emails, Chinese ID numbers and
+phone numbers; each hit becomes `[REDACTED:<rule>]` and `Redaction.matched`
+lists the rules that fired:
+
+```
+answer draft: "uses sk-live-..., mail ops@example.com, call 13800138000"
+redact(draft): "uses [REDACTED:api_key], mail [REDACTED:email], ..."
+matched: ("api_key", "email", "cn_phone")
+```
+
+Both are plain functions, so they drop into a graph as ordinary nodes; see
+`examples/04_security_guard.py`, `05_safe_agent.py` and
+`08_output_redaction.py`.
+
+## Enforced immutability at compile
+
+`compile()` does not just validate the blueprint; it freezes it. Nodes,
+the static edge table, the conditional edge table and the schema field
+table are all wrapped in read-only mappings (`MappingProxyType`), and edge
+target lists are tuples:
+
+- mutating the `StateGraph` after `compile()` cannot change an already
+  compiled graph (compile copied the tables),
+- mutating a compiled graph (`app.nodes["x"] = ...`, `app.edges.static[...]`,
+  `app.schema.fields[...]`) raises `TypeError`.
+
+A frozen dataclass alone would only stop attribute reassignment; the
+mapping wrappers are what make "immutable CompiledGraph" a fact.
 
 ## Retry policy (build-time decoration)
 
@@ -162,6 +195,28 @@ Limitation: a subgraph runs as one node call without a thread id, so an
 `Interrupt` inside it is reported as a failure of the subgraph node
 instead of pausing the parent run.
 
+## Checkpoint timing and step zero
+
+Two rules make checkpoints trustworthy under partial observation:
+
+1. A fresh thread saves a **step 0** checkpoint (input state + entry
+   frontier) before the first superstep runs, so `history()` always starts
+   with what the run was given.
+2. Every later checkpoint is saved **before** its `Step` is yielded. A
+   `stream()` consumer that stops after one step (`next(gen)` then
+   `gen.close()`) still leaves that step committed and the thread
+   resumable; a later `invoke({}, {"thread_id": ...})` continues from the
+   saved frontier.
+
+## Router errors are domain errors
+
+Only nodes may pause a run. Routers are resolved in `_next()`, which
+catches `Interrupt` and turns it into `GraphExecutionError` ("router for
+'x' raised Interrupt; only nodes can pause a run"), and wraps any other
+router exception as `GraphExecutionError` naming the source and step (or
+`at entry` for the `START` router). No raw `Interrupt` can escape from
+the routing layer.
+
 ## Checkpoint history
 
 The `Checkpointer` protocol has three methods now: `load`, `save` and
@@ -212,6 +267,8 @@ only be checked at runtime, where the executor reports unknown nodes.
 - New node-level resilience (timeout, retry, caching): wrap the node
   callable in `graph.py`, keep the runtime unaware.
 - New injection pattern: append a `Rule` to `RULES` in `security.py`.
+- New secret or personal-data pattern: append a `RedactRule` to
+  `REDACT_RULES` in `security.py`.
 
 ## Current scope
 
@@ -222,7 +279,8 @@ per-node updates, checkpoint save/resume, human-in-the-loop interrupts,
 node retry policies, JSON file checkpoints, prompt-injection guard,
 compile-time validation (including `path_map` targets and reachability),
 subgraph composition with reducer compatibility checks, checkpoint history,
-and a loop guard.
+enforced compile-time immutability, checkpoint-before-yield timing, router
+error wrapping, output redaction, and a loop guard.
 
 Not implemented yet: multiple streaming modes. That is the deliberate next
 step; it lives in `runtime.py` only.

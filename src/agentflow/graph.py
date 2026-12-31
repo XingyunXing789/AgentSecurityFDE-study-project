@@ -10,7 +10,10 @@ add_edge(src, dst): fixed transition
 add_conditional_edges(src, router, path_map): dynamic transition
 compile(): checks the blueprint, returns an immutable CompiledGraph
 Validation happens once here, not on every run — this is what "compile"
-means in an orchestration framework.
+means in an orchestration framework. Immutability is enforced, not just
+claimed: nodes, edge tables and schema fields are wrapped in read-only
+mappings, so mutating the blueprint after compile() cannot change a
+compiled graph and mutating a compiled graph raises TypeError.
 
 Validation rules
 ----------------
@@ -47,7 +50,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isclass
-from typing import Any, Callable
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
 
 from .checkpoint import Checkpointer
 from .errors import GraphExecutionError, GraphValidationError, Interrupt
@@ -215,12 +219,12 @@ class StateGraph:
         """Validate the blueprint, then freeze it into an executable graph."""
         self._validate()
         edges = EdgeSet(
-            static={k: tuple(v) for k, v in self._static.items()},
-            conditional=dict(self._conditional),
+            static=MappingProxyType({k: tuple(v) for k, v in self._static.items()}),
+            conditional=MappingProxyType(dict(self._conditional)),
         )
         return CompiledGraph(
             schema=self.schema,
-            nodes=dict(self._nodes),
+            nodes=MappingProxyType(dict(self._nodes)),
             edges=edges,
             checkpointer=checkpointer,
         )

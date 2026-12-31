@@ -13,6 +13,19 @@ CompiledGraph.resume_stream(thread_id, update) -> iterator of Step events
 CompiledGraph.history(thread_id) -> tuple of every saved Checkpoint
 Step.updates -> (node name, raw update dict) pairs from one superstep
 
+Checkpoint timing invariant
+---------------------------
+A checkpoint is saved BEFORE a Step is yielded, and the very first
+checkpoint of a fresh thread is step 0 (the input state and entry frontier).
+So a consumer that stops iterating early still leaves a resumable
+checkpoint behind, and history() always starts with what the run was given.
+
+Router error invariant
+----------------------
+Only nodes may pause a run. A router that raises Interrupt, or any other
+exception, is a programming error and surfaces as GraphExecutionError
+naming the source node, never as a raw Interrupt escaping to the caller.
+
 Superstep invariant
 -------------------
 A node sees the state at the START of its superstep. Sibling nodes in the
@@ -40,7 +53,7 @@ field normally uses Append.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 from .checkpoint import Checkpoint, Checkpointer, PendingInterrupt
 from .errors import (
@@ -79,7 +92,7 @@ class CompiledGraph:
     """Validated, immutable and executable graph."""
 
     schema: StateSchema
-    nodes: dict[str, NodeFn]
+    nodes: Mapping[str, NodeFn]
     edges: EdgeSet
     checkpointer: Checkpointer | None = None
 
@@ -207,7 +220,10 @@ class CompiledGraph:
                     ) from exc
 
             step_number += 1
-            next_frontier = self._after(frontier, state)
+            next_frontier = self._after(frontier, state, step_number)
+            # Save before yielding: an early-stopping consumer still leaves
+            # a resumable checkpoint behind.
+            self._save(thread_id, Checkpoint(step_number, dict(state), next_frontier))
             yield Step(
                 number=step_number,
                 ran=tuple(
@@ -216,7 +232,6 @@ class CompiledGraph:
                 state=dict(state),
                 updates=tuple(outputs),
             )
-            self._save(thread_id, Checkpoint(step_number, dict(state), next_frontier))
             frontier = next_frontier
 
     def _task_input(
@@ -234,16 +249,39 @@ class CompiledGraph:
             )
         return item.node, {**snapshot, **item.values}
 
+    def _next(
+        self,
+        source: str,
+        state: dict[str, Any],
+        step_number: int | None = None,
+    ) -> list[str | Send]:
+        """Resolve one source's next tasks; router failures become domain errors."""
+        where = " at entry" if step_number is None else f" at step {step_number}"
+        try:
+            return resolve_next(source, state, self.edges)
+        except Interrupt as exc:
+            raise GraphExecutionError(
+                f"router for {source!r} raised Interrupt{where}; "
+                "only nodes can pause a run"
+            ) from exc
+        except GraphExecutionError:
+            raise
+        except Exception as exc:
+            raise GraphExecutionError(
+                f"router for {source!r} failed{where}: {exc}"
+            ) from exc
+
     def _after(
         self,
         frontier: tuple[FrontierItem, ...],
         state: dict[str, Any],
+        step_number: int | None = None,
     ) -> tuple[FrontierItem, ...]:
         """Compute the next frontier, dropping the virtual END marker."""
         following: list[FrontierItem] = []
         for item in frontier:
             source = item.node if isinstance(item, Send) else item
-            following.extend(resolve_next(source, state, self.edges))
+            following.extend(self._next(source, state, step_number))
         return tuple(
             entry
             for entry in ordered_unique(following)
@@ -264,9 +302,11 @@ class CompiledGraph:
         state = self.schema.apply({}, inputs or {})
         frontier = tuple(
             entry
-            for entry in resolve_next(START, state, self.edges)
+            for entry in self._next(START, state)
             if not (isinstance(entry, str) and entry == END)
         )
+        # Step 0 snapshot: the audit trail starts with what the run was given.
+        self._save(thread_id, Checkpoint(0, dict(state), frontier))
         return state, frontier, 0, None
 
     def _require_checkpoint(self, thread_id: str) -> Checkpoint:

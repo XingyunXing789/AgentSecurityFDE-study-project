@@ -6,7 +6,13 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from agentflow.security import BLOCK_THRESHOLD, RULES, scan_prompt  # noqa: E402
+from agentflow.security import (  # noqa: E402
+    BLOCK_THRESHOLD,
+    REDACT_RULES,
+    RULES,
+    redact,
+    scan_prompt,
+)
 
 
 class GuardTests(unittest.TestCase):
@@ -66,6 +72,55 @@ class GuardTests(unittest.TestCase):
     def test_non_string_is_rejected(self):
         with self.assertRaises(TypeError):
             scan_prompt(None)
+
+
+class RedactionTests(unittest.TestCase):
+    def test_api_key_is_masked(self):
+        result = redact("here is the key sk-live-0123456789abcdef01234567 done")
+        self.assertEqual(result.matched, ("api_key",))
+        self.assertIn("[REDACTED:api_key]", result.text)
+        self.assertNotIn("sk-live", result.text)
+
+    def test_github_token_is_masked(self):
+        result = redact("token ghp_" + "a" * 36 + " leaked")
+        self.assertEqual(result.matched, ("github_token",))
+        self.assertNotIn("ghp_", result.text)
+
+    def test_aws_access_key_is_masked(self):
+        result = redact("AKIA" + "ABCDEFGHIJKLMNOP" + " in a log line")
+        self.assertEqual(result.matched, ("aws_access_key",))
+
+    def test_bearer_token_is_masked(self):
+        result = redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        self.assertEqual(result.matched, ("bearer_token",))
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", result.text)
+
+    def test_email_phone_and_id_card_are_masked(self):
+        result = redact("mail ops@example.com, call 13800138000, id 11010519491231002X")
+        self.assertEqual(result.matched, ("email", "cn_id_card", "cn_phone"))
+        self.assertNotIn("ops@example.com", result.text)
+        self.assertNotIn("13800138000", result.text)
+        self.assertNotIn("11010519491231002X", result.text)
+
+    def test_benign_text_is_untouched(self):
+        result = redact("The buffer pool keeps hot pages in memory.")
+        self.assertEqual(result.matched, ())
+        self.assertEqual(result.text, "The buffer pool keeps hot pages in memory.")
+
+    def test_multiple_matches_of_one_rule_are_all_replaced(self):
+        result = redact("a@example.com and b@example.com")
+        self.assertEqual(result.text, "[REDACTED:email] and [REDACTED:email]")
+        self.assertEqual(result.matched, ("email",))
+
+    def test_non_string_is_rejected(self):
+        with self.assertRaises(TypeError):
+            redact(None)
+
+    def test_redact_rule_table_is_consistent(self):
+        names = [rule.name for rule in REDACT_RULES]
+        self.assertEqual(len(names), len(set(names)))
+        for rule in REDACT_RULES:
+            self.assertTrue(rule.name)
 
 
 if __name__ == "__main__":

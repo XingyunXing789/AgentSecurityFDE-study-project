@@ -19,7 +19,8 @@ the state.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any, Mapping, Protocol
 
 from .errors import GraphValidationError
 
@@ -60,9 +61,16 @@ class MaxValue:
 
 @dataclass(frozen=True)
 class StateSchema:
-    """Field name -> reducer. Frozen so a built graph cannot mutate its schema."""
+    """Field name -> reducer. Frozen so a built graph cannot mutate its schema.
 
-    fields: dict[str, Channel]
+    ``fields`` is wrapped in a read-only mapping in ``__post_init__``; a
+    frozen dataclass alone would still let callers do ``schema.fields[x] = y``.
+    """
+
+    fields: Mapping[str, Channel]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
 
     def apply(self, state: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(update, dict):

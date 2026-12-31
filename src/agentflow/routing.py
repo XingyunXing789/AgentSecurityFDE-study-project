@@ -20,7 +20,7 @@ resolve_next(source, state, edges, conditional) -> list[str | Send]
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 START = "__start__"
 END = "__end__"
@@ -50,8 +50,8 @@ class ConditionalEdge:
 
 @dataclass(frozen=True)
 class EdgeSet:
-    static: dict[str, tuple[str, ...]]
-    conditional: dict[str, ConditionalEdge]
+    static: Mapping[str, tuple[str, ...]]
+    conditional: Mapping[str, ConditionalEdge]
 
 
 def resolve_next(

@@ -16,7 +16,15 @@ from .errors import (
 from .graph import RetryPolicy, StateGraph
 from .routing import END, START, Send
 from .runtime import CompiledGraph, Step
-from .security import GuardResult, Rule, scan_prompt
+from .security import (
+    REDACT_RULES,
+    GuardResult,
+    Redaction,
+    RedactRule,
+    Rule,
+    redact,
+    scan_prompt,
+)
 from .state import Append, LastValue, MaxValue, StateSchema
 
 __all__ = [
@@ -36,6 +44,9 @@ __all__ = [
     "MaxValue",
     "MemoryCheckpointer",
     "PendingInterrupt",
+    "REDACT_RULES",
+    "RedactRule",
+    "Redaction",
     "RetryPolicy",
     "Rule",
     "Send",
@@ -43,5 +54,6 @@ __all__ = [
     "StateGraph",
     "StateSchema",
     "Step",
+    "redact",
     "scan_prompt",
 ]
