@@ -10,6 +10,7 @@ CompiledGraph.invoke(inputs) -> final state
 CompiledGraph.stream(inputs) -> iterator of Step events
 CompiledGraph.resume(thread_id, update) -> final state
 CompiledGraph.resume_stream(thread_id, update) -> iterator of Step events
+Step.updates -> (node name, raw update dict) pairs from one superstep
 
 Superstep invariant
 -------------------
@@ -44,11 +45,17 @@ MAX_STEPS = 1000
 
 @dataclass(frozen=True)
 class Step:
-    """One emitted superstep, used by stream() and by the learning examples."""
+    """One emitted superstep, used by stream() and by the learning examples.
+
+    ``state`` is the merged state after the superstep. ``updates`` keeps the
+    raw dict each node returned, keyed by node name, before merging, so a
+    caller can tell which node produced which change.
+    """
 
     number: int
     ran: tuple[str, ...]
     state: dict[str, Any]
+    updates: tuple[tuple[str, dict[str, Any]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,17 +134,21 @@ class CompiledGraph:
                 )
 
             snapshot = dict(state)
-            updates: list[dict[str, Any]] = []
+            outputs: list[tuple[str, dict[str, Any]]] = []
             paused: tuple[str, Any] | None = None
             for name in frontier:
                 node = self.nodes.get(name)
                 if node is None:
                     raise GraphExecutionError(f"unknown node scheduled: {name!r}")
                 try:
-                    updates.append(node(snapshot))
+                    outputs.append((name, node(snapshot)))
                 except Interrupt as signal:
                     paused = (name, signal.payload)
                     break
+                except GraphExecutionError:
+                    # A node wrapper (for example a retry policy) already
+                    # gave a precise message; do not wrap it a second time.
+                    raise
                 except Exception as exc:
                     raise GraphExecutionError(
                         f"node {name!r} failed at step {step_number}: {exc}"
@@ -162,12 +173,17 @@ class CompiledGraph:
                 )
                 raise GraphInterrupted(thread_id, name, payload, state)
 
-            for update in updates:
+            for _, update in outputs:
                 state = self.schema.apply(state, update)
 
             step_number += 1
             next_frontier = self._after(frontier, state)
-            yield Step(number=step_number, ran=frontier, state=dict(state))
+            yield Step(
+                number=step_number,
+                ran=frontier,
+                state=dict(state),
+                updates=tuple(outputs),
+            )
             self._save(thread_id, Checkpoint(step_number, dict(state), next_frontier))
             frontier = next_frontier
 

@@ -5,25 +5,69 @@ CompiledGraph. It depends downward on state, routing, checkpoint and runtime.
 
 Contracts
 ---------
-add_node(name, fn): fn(state) -> dict with only schema-declared fields
+add_node(name, fn, retry=None): fn(state) -> dict with only schema fields
 add_edge(src, dst): fixed transition
 add_conditional_edges(src, router, path_map): dynamic transition
 compile(): checks the blueprint, returns an immutable CompiledGraph
 Validation happens once here, not on every run — this is what "compile"
 means in an orchestration framework.
+
+Retry policy
+------------
+A RetryPolicy is applied here, at build time, by wrapping the node function.
+The runtime never learns about retries: it still receives a plain node
+callable. Interrupt is control flow, not a failure, so it is never retried.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
+from functools import wraps
 from inspect import isclass
 from typing import Any, Callable
 
 from .checkpoint import Checkpointer
-from .errors import GraphValidationError
+from .errors import GraphExecutionError, GraphValidationError, Interrupt
 from .routing import END, START, ConditionalEdge, EdgeSet
 from .runtime import CompiledGraph, NodeFn
 from .state import Channel, LastValue, StateSchema
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """How many times a failing node is retried before the run fails."""
+
+    max_attempts: int = 3
+    backoff_seconds: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.max_attempts < 1:
+            raise GraphValidationError("max_attempts must be at least 1")
+        if self.backoff_seconds < 0:
+            raise GraphValidationError("backoff_seconds must not be negative")
+
+
+def _with_retry(name: str, fn: NodeFn, policy: RetryPolicy) -> NodeFn:
+    """Return a node callable that retries ordinary failures."""
+
+    @wraps(fn)
+    def wrapped(state: dict[str, Any]) -> dict[str, Any]:
+        last_error: Exception | None = None
+        for attempt in range(1, policy.max_attempts + 1):
+            try:
+                return fn(state)
+            except Interrupt:
+                raise
+            except Exception as exc:
+                last_error = exc
+                if attempt < policy.max_attempts and policy.backoff_seconds:
+                    time.sleep(policy.backoff_seconds)
+        raise GraphExecutionError(
+            f"node {name!r} failed after {policy.max_attempts} attempts: {last_error}"
+        ) from last_error
+
+    return wrapped
 
 
 @dataclass
@@ -56,8 +100,16 @@ class StateGraph:
         self._static = {}
         self._conditional = {}
 
-    def add_node(self, name: str, fn: NodeFn | None = None) -> "StateGraph":
-        """Register a node. With one argument the function name is used."""
+    def add_node(
+        self,
+        name: str,
+        fn: NodeFn | None = None,
+        retry: RetryPolicy | None = None,
+    ) -> "StateGraph":
+        """Register a node. With one argument the function name is used.
+
+        ``retry`` wraps the function at build time; the runtime stays unaware.
+        """
         if fn is None:
             if not callable(name):
                 raise GraphValidationError("add_node(fn) needs a callable")
@@ -69,7 +121,7 @@ class StateGraph:
             raise GraphValidationError(f"duplicate node name: {name!r}")
         if not callable(fn):
             raise GraphValidationError(f"node {name!r} is not callable")
-        self._nodes[name] = fn
+        self._nodes[name] = _with_retry(name, fn, retry) if retry is not None else fn
         return self
 
     def add_edge(self, source: str, target: str) -> "StateGraph":

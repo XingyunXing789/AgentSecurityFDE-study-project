@@ -18,11 +18,12 @@ kept deliberately separate from the reference projects. Layout:
 
 ```
 src/agentflow/       layered orchestration core (one module per responsibility)
-  graph.py           StateGraph builder: nodes, edges, conditional edges, compile()
+  graph.py           StateGraph builder: nodes, edges, conditional edges, retry, compile()
   runtime.py         superstep executor: invoke / stream / resume
   state.py           state schema and reducers: LastValue, Append, MaxValue
   routing.py         edge kinds and next-node resolution
   checkpoint.py      persistence protocol and in-memory checkpointer
+  backends.py        concrete persistence backends: JsonFileCheckpointer
   security.py        prompt-injection guard: rule table + explainable scoring
   errors.py          domain errors and control-flow signals
 examples/            runnable walkthroughs, one concept per file
@@ -37,12 +38,18 @@ docs/architecture.md layered architecture, contracts and extension points
   and their updates merge through per-field reducers
 - Reducers: `LastValue` (overwrite), `Append` (list concatenation),
   `MaxValue` (keep the larger number)
-- `invoke()` / `stream()` for final state or step-by-step observation
+- `invoke()` / `stream()` for final state or step-by-step observation;
+  each `Step` exposes both the merged state and the raw per-node updates
 - Human-in-the-loop: a node raises `Interrupt(payload)` to pause, the run
   is checkpointed, `resume(thread_id, update)` merges the human decision
   and re-runs the paused superstep
 - Prompt-injection guard: deterministic rule table with weighted scoring
   (`scan_prompt`), usable as a graph node before the model call
+- Node retry policy: `add_node(name, fn, retry=RetryPolicy(max_attempts=3))`
+  retries ordinary failures at build time; `Interrupt` is never retried
+- Durable checkpoints: `JsonFileCheckpointer` keeps each thread on disk so
+  a new process can resume it; it implements the same protocol as the
+  in-memory store, so the runtime does not change
 
 ### Quick start
 ```bash
@@ -50,6 +57,7 @@ PYTHONPATH=src python examples/01_linear.py
 PYTHONPATH=src python examples/02_parallel.py
 PYTHONPATH=src python examples/03_human_in_the_loop.py
 PYTHONPATH=src python examples/04_security_guard.py
+PYTHONPATH=src python examples/05_safe_agent.py
 
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```

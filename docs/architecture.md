@@ -17,6 +17,9 @@ __init__.py        public API: re-export names, contain no logic
 state.py   routing.py   checkpoint.py   security.py   (leaf modules)
     |
 errors.py          cross-cutting: domain errors and control-flow signals
+
+backends.py        implements the Checkpointer protocol; imported by users,
+                   never by runtime.py
 ```
 
 If you find yourself importing `graph.py` from `runtime.py`, stop: that is
@@ -29,9 +32,10 @@ the moment the architecture becomes hard to maintain.
 | `state.py` | Merge field updates | old state + node update | new state | pure; rejects unknown fields |
 | `routing.py` | Decide next nodes | current state + edges | ordered node names | pure; static and conditional are exclusive |
 | `checkpoint.py` | Persist snapshots | thread id + checkpoint | saved/loaded snapshot | runtime knows only the protocol |
+| `backends.py` | Concrete storage backends | thread id + checkpoint | JSON file per thread | atomic replace; thread ids cannot escape the directory |
 | `security.py` | Score prompts for injection risk | prompt text | `GuardResult` | pure; every verdict lists matched rules |
 | `runtime.py` | Execute supersteps | compiled graph + inputs | steps / final state | siblings share one state snapshot |
-| `graph.py` | Build and validate | node/edge declarations | `CompiledGraph` | validation happens once, at compile |
+| `graph.py` | Build and validate | node/edge declarations | `CompiledGraph` | validation happens once, at compile; retry wraps nodes here, not in the runtime |
 | `errors.py` | Typed failures | - | exceptions | leaves only; any layer may import |
 
 ## Superstep model
@@ -73,22 +77,50 @@ START -> scan -> (allowed) -> answer -> END
               -> (blocked) -> refuse -> END
 ```
 
+## Retry policy (build-time decoration)
+
+`RetryPolicy(max_attempts, backoff_seconds)` is applied inside `add_node`,
+which wraps the node callable. The runtime still calls a plain function, so
+adding retries did not touch a single line of the executor. Two rules:
+
+1. `Interrupt` is control flow, not a failure. It propagates immediately and
+   is never retried.
+2. After the last attempt the wrapper raises `GraphExecutionError` naming
+   the node and the attempt count; the runtime re-raises it unchanged
+   instead of wrapping the message twice.
+
+## Persistence backends and cross-process resume
+
+`checkpoint.py` defines the `Checkpointer` protocol (`load` / `save`) and an
+in-memory implementation. `backends.py` adds `JsonFileCheckpointer`, which
+writes one JSON file per thread (`step`, `state`, `frontier`, `pending`)
+using a temporary file plus `replace()` so a crash never leaves a
+half-written checkpoint. Because the runtime only imports the protocol, a
+new process can build the graph with `JsonFileCheckpointer(same_dir)` and
+call `resume(thread_id, update)` to continue a paused thread. Thread ids
+are sanitised into safe file names, so untrusted ids cannot escape the
+storage directory.
+
 ## Where to add a new feature
 
 - New merge behaviour (for example `max`): add a channel in `state.py`.
 - New routing rule: add a pure helper in `routing.py`.
-- New storage backend: implement the `Checkpointer` protocol.
+- New storage backend: add a class in `backends.py` implementing the
+  `Checkpointer` protocol; the runtime does not change.
 - New execution feature (streaming modes, subgraphs): change `runtime.py`
   only, then extend the public API in `__init__.py`.
+- New node-level resilience (timeout, retry, caching): wrap the node
+  callable in `graph.py`, keep the runtime unaware.
 - New injection pattern: append a `Rule` to `RULES` in `security.py`.
 
 ## Current scope
 
 Implemented: linear edges, conditional edges, parallel fan-out with
 snapshot isolation, per-field reducers (`LastValue`, `Append`, `MaxValue`),
-step streaming, checkpoint save/resume, human-in-the-loop interrupts,
-prompt-injection guard, validation and a loop guard.
+step streaming with per-node updates, checkpoint save/resume, human-in-the-loop
+interrupts, node retry policies, JSON file checkpoints, prompt-injection
+guard, validation and a loop guard.
 
-Not implemented yet: subgraphs, dynamic fan-out via `Send`, durable
-execution across processes, multiple streaming modes. These are deliberate
-next steps, each with one clear home in the table above.
+Not implemented yet: subgraphs, dynamic fan-out via `Send`, multiple
+streaming modes. These are deliberate next steps, each with one clear home
+in the table above.

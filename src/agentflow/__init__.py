@@ -4,6 +4,7 @@ Public API is intentionally tiny. Everything else lives in a layer with a
 one-way dependency, so a new feature has an obvious home.
 """
 
+from .backends import JsonFileCheckpointer
 from .checkpoint import Checkpoint, Checkpointer, MemoryCheckpointer, PendingInterrupt
 from .errors import (
     GraphError,
@@ -12,7 +13,7 @@ from .errors import (
     GraphValidationError,
     Interrupt,
 )
-from .graph import StateGraph
+from .graph import RetryPolicy, StateGraph
 from .routing import END, START
 from .runtime import CompiledGraph, Step
 from .security import GuardResult, Rule, scan_prompt
@@ -30,10 +31,12 @@ __all__ = [
     "GraphValidationError",
     "GuardResult",
     "Interrupt",
+    "JsonFileCheckpointer",
     "LastValue",
     "MaxValue",
     "MemoryCheckpointer",
     "PendingInterrupt",
+    "RetryPolicy",
     "Rule",
     "START",
     "StateGraph",
