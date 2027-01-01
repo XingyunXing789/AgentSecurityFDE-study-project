@@ -37,6 +37,15 @@ receives a deep copy of the snapshot, so mutating the input dict (or any
 nested list in it) can never leak into siblings, into the shared state,
 or into an already saved checkpoint.
 
+Emitted Step invariant
+----------------------
+Every Step handed to the caller is fully frozen: ``state`` AND ``updates``
+are deep copies of what the engine held at that moment. A consumer that
+mutates a received Step (including nested content inside ``updates``) can
+never reach the live state, a saved checkpoint, or a sibling node's
+output. Isolation is symmetric: what leaves the engine is a copy, and
+what enters a node is a copy.
+
 Interrupt invariant
 -------------------
 A node may pause the whole run by raising Interrupt(payload). The engine
@@ -164,7 +173,9 @@ class CompiledGraph:
         state = copy.deepcopy(saved.state)
         if update:
             state = self.schema.apply(state, update)
-        yield from self._run(state, saved.frontier, saved.step, thread_id)
+        # Deep copy the frontier as well: the archived one must stay frozen
+        # against whatever the continued run does with its tasks.
+        yield from self._run(state, copy.deepcopy(saved.frontier), saved.step, thread_id)
 
     def history(self, thread_id: str) -> tuple[Checkpoint, ...]:
         """Return every checkpoint saved for ``thread_id``, oldest first."""
@@ -246,10 +257,13 @@ class CompiledGraph:
                 ran=tuple(
                     item.node if isinstance(item, Send) else item for item in frontier
                 ),
-                # A deep copy keeps every emitted Step a frozen snapshot:
-                # later supersteps cannot retroactively change it.
+                # Deep copies keep every emitted Step a frozen snapshot:
+                # later supersteps cannot retroactively change the state, and
+                # the caller cannot reach live state through ``updates``.
                 state=copy.deepcopy(state),
-                updates=tuple(outputs),
+                updates=tuple(
+                    (name, copy.deepcopy(update)) for name, update in outputs
+                ),
             )
             frontier = next_frontier
 
@@ -367,7 +381,9 @@ class CompiledGraph:
             frozen = Checkpoint(
                 checkpoint.step,
                 copy.deepcopy(checkpoint.state),
-                checkpoint.frontier,
+                # The frontier is archived too: Send.values in a stored
+                # frontier must stay frozen like the state beside it.
+                copy.deepcopy(checkpoint.frontier),
                 checkpoint.pending,
             )
             self.checkpointer.save(thread_id, frozen)

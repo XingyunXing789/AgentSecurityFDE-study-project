@@ -245,10 +245,29 @@ saved state  --deepcopy--> resumed state    (old snapshots stay put)
 live state   --deepcopy--> Step.state       (emitted events are snapshots)
 ```
 
+A later audit found the boundary set was asymmetric — copies guarded what
+the engine sends out and what nodes read, but not everything a caller
+could reach back through. Three more boundaries close it:
+
+```
+node returns --deepcopy--> Step.updates     (a mutated Step cannot reach live state)
+live frontier --deepcopy-> archived frontier (Send.values in storage are frozen too)
+stored checkpoint --deepcopy-> history()/load() results
+                           (MemoryCheckpointer: the audit trail is read-only)
+```
+
+The last one matters for security, not just hygiene: before it, a caller
+could mutate a `Checkpoint` received from `history()` and the next
+`resume()` would load the forged state — an approval flag smuggled past
+the human-in-the-loop pause was a one-liner. The same forgery applies to
+a `Send` task's `values` in an archived frontier.
+
 Tests in `tests/test_isolation.py` prove each boundary: a node that writes
 `state["text"] = ...` and `state["items"].append(...)` in place changes
 nothing observable — not in siblings, not after a rollback, not in any
-history entry.
+history entry. Three further attack tests mutate a received `Step`'s
+`updates`, forge `approved = True` in a history entry, and rewrite a
+stored `Send.values` — each forgery changes nothing the engine loads.
 
 ## Resume and input semantics
 

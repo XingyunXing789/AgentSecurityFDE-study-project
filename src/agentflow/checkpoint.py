@@ -6,6 +6,7 @@ on a concrete store, so a database backend can replace it later.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -45,6 +46,11 @@ class MemoryCheckpointer:
 
     Every save is appended to the thread's history, so load() is simply the
     last entry. The history is the audit trail a run can be inspected from.
+
+    Isolation contract: load() and history() return deep copies, so a
+    caller mutating a received Checkpoint can never corrupt what a later
+    resume() would load. The runtime already freezes what it hands to
+    save(); this side freezes what storage hands back out.
     """
 
     def __init__(self) -> None:
@@ -52,10 +58,10 @@ class MemoryCheckpointer:
 
     def load(self, thread_id: str) -> Checkpoint | None:
         items = self._items.get(thread_id)
-        return items[-1] if items else None
+        return copy.deepcopy(items[-1]) if items else None
 
     def save(self, thread_id: str, checkpoint: Checkpoint) -> None:
         self._items.setdefault(thread_id, []).append(checkpoint)
 
     def history(self, thread_id: str) -> tuple[Checkpoint, ...]:
-        return tuple(self._items.get(thread_id, ()))
+        return tuple(copy.deepcopy(item) for item in self._items.get(thread_id, ()))

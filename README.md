@@ -94,7 +94,12 @@ docs/architecture.md layered architecture, contracts and extension points
 - Enforced snapshot isolation: every node receives a deep copy of the
   superstep snapshot, every emitted `Step` and every saved checkpoint is
   deep-copied, so in-place mutation of an input dict (or any nested list)
-  can never leak into siblings, the shared state or the audit history
+  can never leak into siblings, the shared state or the audit history.
+  The boundary set is symmetric: `Step.updates` is deep-copied, archived
+  frontiers (including `Send.values`) are frozen in storage, and
+  `MemoryCheckpointer.load()`/`history()` return deep copies — so
+  mutating a received `Step` or a `history()` result cannot forge what a
+  later `resume()` loads
 - Precise resume/input semantics: `resume()` on a thread that is not
   paused fails with a message that says what to do instead (`invoke` for
   mid-run, new thread for finished); passing non-empty inputs to a thread
