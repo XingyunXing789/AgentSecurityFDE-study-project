@@ -140,15 +140,46 @@ mapping wrappers are what make "immutable CompiledGraph" a fact.
 
 ## Retry policy (build-time decoration)
 
-`RetryPolicy(max_attempts, backoff_seconds)` is applied inside `add_node`,
-which wraps the node callable. The runtime still calls a plain function, so
-adding retries did not touch a single line of the executor. Two rules:
+`RetryPolicy(max_attempts, backoff_seconds, multiplier,
+max_backoff_seconds)` is applied inside `add_node`, which wraps the node
+callable. The runtime still calls a plain function, so adding retries did
+not touch a single line of the executor. Three rules:
 
 1. `Interrupt` is control flow, not a failure. It propagates immediately and
    is never retried.
 2. After the last attempt the wrapper raises `GraphExecutionError` naming
    the node and the attempt count; the runtime re-raises it unchanged
    instead of wrapping the message twice.
+3. The wait before each retry grows exponentially —
+   `backoff_seconds * multiplier**(attempt-1)`, capped at
+   `max_backoff_seconds`. The delay math lives in the pure method
+   `RetryPolicy.delay_before(attempt)`, so it is unit-tested without
+   sleeping; `backoff_seconds == 0` still means "retry immediately".
+
+## Strict path_map contract
+
+When a conditional edge declares a `path_map`, the map is the whole
+contract between the router's vocabulary and the graph's node names. In
+`resolve_next` (routing.py, the leaf decision module):
+
+- a router value that is a key of the map is translated to its node,
+- a `Send` passes through untouched (a Send names the target itself),
+- anything else raises `GraphValidationError` naming the source, the
+  unmapped value and the known keys — at the routing boundary, before the
+  label can be mistaken for a node name deep in the executor. The runtime
+  then surfaces it as `GraphExecutionError` with the same explanation,
+  following the "router errors are domain errors" rule below.
+
+A typo like routing `"hight_risk"` when the map has `"high_risk"` now
+fails with the offending value and the valid keys in the message, instead
+of `unknown node scheduled: 'hight_risk'`.
+
+## Continuous integration
+
+`.github/workflows/tests.yml` runs `python -m unittest discover -s tests`
+on every push and pull request (Python 3.10 and 3.12). The branch workflow
+is: issues record intent, feature branches carry the work, pull requests
+run CI and get a self-review before merging into `main`.
 
 ## Persistence backends and cross-process resume
 

@@ -1,5 +1,7 @@
 # Agent Security & FDE Study Project
 
+[![tests](https://github.com/XingyunXing789/AgentSecurityFDE-study-project/actions/workflows/tests.yml/badge.svg)](https://github.com/XingyunXing789/AgentSecurityFDE-study-project/actions/workflows/tests.yml)
+
 ## What this is
 A personal learning project for AI Agent development and LLM/agent
 security, aligned with FDE (Forward Deployed Engineer) skills:
@@ -53,6 +55,8 @@ docs/architecture.md layered architecture, contracts and extension points
 - Prompt-injection guard: deterministic rule table with weighted scoring
   (`scan_prompt`), usable as a graph node before the model call
 - Node retry policy: `add_node(name, fn, retry=RetryPolicy(max_attempts=3))`
+  with exponential backoff (`multiplier`, `max_backoff_seconds`), so a flaky
+  dependency is not hammered at a constant rate
   retries ordinary failures at build time; `Interrupt` is never retried
 - Durable checkpoints: `JsonFileCheckpointer` keeps each thread on disk so
   a new process can resume it; it implements the same protocol as the
@@ -81,6 +85,12 @@ docs/architecture.md layered architecture, contracts and extension points
   tokens, emails, Chinese ID numbers and phone numbers with
   `[REDACTED:<rule>]` and reports which rules fired — pair it with
   `scan_prompt` for guards on both the way in and the way out
+- Strict path_map contract: when a conditional edge declares a
+  `path_map`, a router value that is not a key fails immediately with the
+  source, the unmapped value and the known keys listed — instead of
+  failing later as an unknown node deep in the executor
+- CI: the unittest suite runs on every push and pull request (Python
+  3.10 / 3.12)
 - Enforced snapshot isolation: every node receives a deep copy of the
   superstep snapshot, every emitted `Step` and every saved checkpoint is
   deep-copied, so in-place mutation of an input dict (or any nested list)

@@ -192,5 +192,103 @@ class JsonFileCheckpointerTests(unittest.TestCase):
         self.assertIsNotNone(store.load("../../escape"))
 
 
+class BackoffTests(unittest.TestCase):
+    def test_delay_grows_exponentially(self):
+        policy = RetryPolicy(max_attempts=4, backoff_seconds=1.0, multiplier=2.0)
+        self.assertEqual(policy.delay_before(1), 1.0)
+        self.assertEqual(policy.delay_before(2), 2.0)
+        self.assertEqual(policy.delay_before(3), 4.0)
+
+    def test_delay_is_capped(self):
+        policy = RetryPolicy(
+            max_attempts=6, backoff_seconds=10.0, multiplier=2.0,
+            max_backoff_seconds=25.0,
+        )
+        self.assertEqual(policy.delay_before(1), 10.0)
+        self.assertEqual(policy.delay_before(2), 20.0)
+        self.assertEqual(policy.delay_before(3), 25.0)
+        self.assertEqual(policy.delay_before(5), 25.0)
+
+    def test_zero_backoff_means_retry_immediately(self):
+        policy = RetryPolicy(max_attempts=3, backoff_seconds=0.0)
+        self.assertEqual(policy.delay_before(1), 0.0)
+        self.assertEqual(policy.delay_before(2), 0.0)
+
+    def test_multiplier_and_cap_are_validated(self):
+        with self.assertRaises(GraphValidationError):
+            RetryPolicy(multiplier=0.5)
+        with self.assertRaises(GraphValidationError):
+            RetryPolicy(max_backoff_seconds=-1.0)
+
+    def test_retry_still_succeeds_with_backoff_configured(self):
+        calls = []
+
+        def flaky(state):
+            calls.append(1)
+            if len(calls) < 3:
+                raise ValueError("boom")
+            return {"text": "recovered"}
+
+        builder = StateGraph({"text": str})
+        builder.add_node(
+            "flaky", flaky,
+            retry=RetryPolicy(max_attempts=3, backoff_seconds=0.0, multiplier=2.0),
+        )
+        builder.add_edge(START, "flaky")
+        builder.add_edge("flaky", END)
+        app = builder.compile()
+        self.assertEqual(app.invoke({"text": ""})["text"], "recovered")
+        self.assertEqual(len(calls), 3)
+
+
+class PathMapStrictnessTests(unittest.TestCase):
+    def _graph(self):
+        builder = StateGraph({"text": str, "verdict": str})
+        builder.add_node("gate", lambda state: {})
+        builder.add_node("good", lambda state: {"text": "ok"})
+        builder.add_node("bad", lambda state: {"text": "no"})
+        builder.add_edge(START, "gate")
+        builder.add_conditional_edges(
+            "gate", lambda state: state["verdict"], {"allow": "good", "deny": "bad"}
+        )
+        builder.add_edge("good", END)
+        builder.add_edge("bad", END)
+        return builder.compile()
+
+    def test_unmapped_router_value_fails_at_the_routing_boundary(self):
+        # The runtime wraps router failures into GraphExecutionError; the
+        # point is that the message names the source, the value and the keys.
+        app = self._graph()
+        with self.assertRaises(GraphExecutionError) as caught:
+            app.invoke({"text": "", "verdict": "weird"})
+        message = str(caught.exception)
+        self.assertIn("gate", message)
+        self.assertIn("weird", message)
+        self.assertIn("allow", message)
+        self.assertIn("deny", message)
+        self.assertNotIn("unknown node scheduled", message)
+
+    def test_mapped_values_still_route(self):
+        app = self._graph()
+        self.assertEqual(app.invoke({"text": "", "verdict": "allow"})["text"], "ok")
+        self.assertEqual(app.invoke({"text": "", "verdict": "deny"})["text"], "no")
+
+    def test_send_passes_through_even_with_path_map(self):
+        from agentflow import Send
+
+        builder = StateGraph({"text": str})
+        builder.add_node("gate", lambda state: {})
+        builder.add_node("leaf", lambda state: {"text": "fan"})
+        builder.add_edge(START, "gate")
+        builder.add_conditional_edges(
+            "gate",
+            lambda state: [Send("leaf", {"text": "x"})],
+            {"allow": "leaf"},
+        )
+        builder.add_edge("leaf", END)
+        app = builder.compile()
+        self.assertEqual(app.invoke({"text": ""})["text"], "fan")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,12 +15,18 @@ resolve_next(source, state, edges, conditional) -> list[str | Send]
     because each one is a separate unit of work.
     Static edges and a conditional route on the same source are mutually
     exclusive; otherwise both branches would run.
+    When a conditional edge declares a path_map, the mapping is the whole
+    contract: a router value that is not a key of the map raises
+    GraphValidationError naming the source and the available keys, instead
+    of silently passing through and failing later as an unknown node.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
+
+from .errors import GraphValidationError
 
 START = "__start__"
 END = "__end__"
@@ -68,8 +74,13 @@ def resolve_next(
         for item in raw:
             if isinstance(item, Send) or route.path_map is None:
                 candidates.append(item)
+            elif item in route.path_map:
+                candidates.append(route.path_map[item])
             else:
-                candidates.append(route.path_map.get(item, item))
+                raise GraphValidationError(
+                    f"router for {source!r} returned {item!r}, which is not a "
+                    f"key of its path_map; known keys: {sorted(route.path_map)}"
+                )
     else:
         candidates = list(edges.static.get(source, ()))
     return ordered_unique(candidates)
