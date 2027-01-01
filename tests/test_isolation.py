@@ -218,5 +218,102 @@ class SerializationErrorTests(unittest.TestCase):
             self.assertNotIsInstance(caught.exception, TypeError)
 
 
+class EmittedStepIsolationTests(unittest.TestCase):
+    def test_mutating_step_updates_cannot_reach_later_supersteps(self):
+        def emit(state):
+            return {"lines": ["a"]}
+
+        def observe(state):
+            return {"seen": list(state["lines"])}
+
+        builder = StateGraph({"lines": LastValue(), "seen": LastValue()})
+        builder.add_node("emit", emit)
+        builder.add_node("observe", observe)
+        builder.add_edge(START, "emit")
+        builder.add_edge("emit", "observe")
+        builder.add_edge("observe", END)
+        app = builder.compile()
+
+        steps = list(app.stream({}))
+        # The caller "hacks" the received Step through updates.
+        for name, update in steps[0].updates:
+            if name == "emit":
+                update["lines"].append("HACKED")
+        # The next superstep must still see only what emit really returned.
+        self.assertEqual(steps[-1].state["seen"], ["a"])
+        self.assertEqual(steps[0].state["lines"], ["a"])
+
+
+class StorageIsolationTests(unittest.TestCase):
+    """The audit trail must be read-only: forging a history() result must
+    not change what resume() loads."""
+
+    def _approval(self):
+        from agentflow import Interrupt
+
+        def draft(state):
+            return {"text": "draft"}
+
+        def review(state):
+            if not state.get("approved"):
+                raise Interrupt("approve?")
+            return {"approved": state["approved"]}
+
+        builder = StateGraph({"text": LastValue(), "approved": LastValue()})
+        builder.add_node("draft", draft)
+        builder.add_node("review", review)
+        builder.add_edge(START, "draft")
+        builder.add_edge("draft", "review")
+        builder.add_edge("review", END)
+        return builder.compile(checkpointer=MemoryCheckpointer())
+
+    def test_forged_history_state_cannot_hijack_resume(self):
+        from agentflow import GraphInterrupted
+
+        app = self._approval()
+        with self.assertRaises(GraphInterrupted):
+            app.invoke({"text": ""}, {"thread_id": "t-h"})
+
+        # An attacker mutates the checkpoint returned by history().
+        saved = app.history("t-h")[-1]
+        saved.state["approved"] = True
+
+        # Without a human update, review must still pause: the forged
+        # approval never reached storage.
+        with self.assertRaises(GraphInterrupted):
+            app.resume("t-h")
+
+    def test_forged_send_values_in_history_cannot_hijack_resume(self):
+        from agentflow import Interrupt, Send
+
+        def route(state):
+            return [Send("work", {"n": 1})]
+
+        def work(state):
+            if not state.get("approved"):
+                raise Interrupt("ok?")
+            return {"result": state["n"]}
+
+        builder = StateGraph(
+            {"approved": LastValue(), "result": LastValue()}
+        )
+        builder.add_node("work", work)
+        builder.add_conditional_edges(START, route)
+        builder.add_edge("work", END)
+        app = builder.compile(checkpointer=MemoryCheckpointer())
+
+        with self.assertRaises(GraphInterrupted):
+            app.invoke({"approved": None}, {"thread_id": "t-s"})
+
+        saved = app.history("t-s")[-1]
+        send_entries = [item for item in saved.frontier if isinstance(item, Send)]
+        self.assertEqual(len(send_entries), 1)
+        send_entries[0].values["n"] = 999  # forge the archived task input
+
+        final = app.resume("t-s", {"approved": True})
+        # The worker must see the ORIGINAL values, not the forged ones.
+        self.assertEqual(final["result"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
