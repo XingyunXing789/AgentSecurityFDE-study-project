@@ -62,16 +62,35 @@ from .state import Append, Channel, LastValue, StateSchema
 
 @dataclass(frozen=True)
 class RetryPolicy:
-    """How many times a failing node is retried before the run fails."""
+    """How many times a failing node is retried before the run fails.
+
+    The wait before each retry grows exponentially: attempt 1 waits
+    ``backoff_seconds``, attempt 2 waits ``backoff_seconds * multiplier``,
+    and so on, capped at ``max_backoff_seconds``. ``backoff_seconds == 0``
+    still means "retry immediately".
+    """
 
     max_attempts: int = 3
     backoff_seconds: float = 0.0
+    multiplier: float = 2.0
+    max_backoff_seconds: float = 30.0
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
             raise GraphValidationError("max_attempts must be at least 1")
         if self.backoff_seconds < 0:
             raise GraphValidationError("backoff_seconds must not be negative")
+        if self.multiplier < 1:
+            raise GraphValidationError("multiplier must be at least 1")
+        if self.max_backoff_seconds < 0:
+            raise GraphValidationError("max_backoff_seconds must not be negative")
+
+    def delay_before(self, attempt: int) -> float:
+        """Seconds to wait before retry number ``attempt`` (1-based). Pure."""
+        if self.backoff_seconds <= 0 or attempt < 1:
+            return 0.0
+        raw = self.backoff_seconds * self.multiplier ** (attempt - 1)
+        return min(raw, self.max_backoff_seconds)
 
 
 def _with_retry(name: str, fn: NodeFn, policy: RetryPolicy) -> NodeFn:
@@ -87,8 +106,10 @@ def _with_retry(name: str, fn: NodeFn, policy: RetryPolicy) -> NodeFn:
                 raise
             except Exception as exc:
                 last_error = exc
-                if attempt < policy.max_attempts and policy.backoff_seconds:
-                    time.sleep(policy.backoff_seconds)
+                if attempt < policy.max_attempts:
+                    delay = policy.delay_before(attempt)
+                    if delay:
+                        time.sleep(delay)
         raise GraphExecutionError(
             f"node {name!r} failed after {policy.max_attempts} attempts: {last_error}"
         ) from last_error
