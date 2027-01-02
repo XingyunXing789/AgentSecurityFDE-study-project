@@ -15,8 +15,9 @@ agent orchestration, model evaluation, and AI security.
 
 ## Current implementation: `agentflow`
 
-A small, readable reimplementation of a stateful graph orchestration core,
-kept deliberately separate from the reference projects. Layout:
+A small, readable independent implementation of a stateful graph orchestration
+core, written from scratch by studying public architecture descriptions and
+documentation; kept deliberately separate from the reference projects. Layout:
 
 ```
 src/agentflow/       layered orchestration core (one module per responsibility)
@@ -131,7 +132,36 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 This is a study repository. All implementation code is written by me.
 No source code from the referenced repositories is copied.
 
+## Repositories
+
+| Platform | Repository | Language | Notes |
+|---|---|---|---|
+| GitHub (English) | https://github.com/XingyunXing789/AgentSecurityFDE-study-project | English | this repository |
+| Gitee (中文) | https://gitee.com/felix-luckdev/AgentSecurity-fde-study-project | 中文 | independently maintained edition, not a mirror |
+
+The two repositories are maintained independently with separate commit histories and pushed separately. Content is not automatically synced.
+
+## Note
+This is an unofficial study project. All implementation code is written by the
+author from public architecture references; no upstream source code was copied,
+and there is no affiliation with the referenced upstream projects.
+
 ## License
-All rights reserved for now. The license will be decided as the project evolves.
-Feedback, issues and discussions are welcome.
-For permission to use, please open an issue or contact me.
+
+This repository is **source-available, non-commercial** software, licensed under
+the [PolyForm Noncommercial License 1.0.0](LICENSE).
+
+- You may read, study, modify and share the code for **non-commercial purposes**
+  (personal learning, teaching, research, hobby projects).
+- **Commercial use is not permitted** without a separate written commercial
+  license from the author.
+- This is not an OSI-approved open-source license; please describe it as
+  "source-available, non-commercial", not "open source".
+
+## Contributing
+
+Feedback, issues and pull requests are welcome. This is a solo study project
+with no bounty program: contributors are credited by name (README credits or
+release notes) and may reference the work in a portfolio with the author's
+acknowledgement. If a contribution is ever reused in a closed-source or
+commercial edition, the author will request a CLA or written permission first.

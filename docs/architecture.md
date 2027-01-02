@@ -1,7 +1,8 @@
 # Architecture
 
-This project re-implements the core ideas of a stateful graph orchestrator
-from scratch. No source code from the reference repository is used.
+This project independently implements the core ideas of a stateful graph
+orchestrator from public architecture references. No source code from the
+reference repository is used; unofficial project with no affiliation.
 
 ## The one rule that prevents a messy architecture
 
