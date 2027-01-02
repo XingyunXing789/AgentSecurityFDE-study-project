@@ -141,7 +141,7 @@ No source code from the referenced repositories is copied.
 
 The two repositories are maintained independently with separate commit histories and pushed separately. Content is not automatically synced.
 
-## Note
+## Disclaimer
 This is an unofficial study project. All implementation code is written by the
 author from public architecture references; no upstream source code was copied,
 and there is no affiliation with the referenced upstream projects.
@@ -189,4 +189,6 @@ wherever an `AuditSink` implementation sends them; attach one with
 `compile(audit_sink=...)` and the engine emits `run_start` / `node_end`
 (including per-node duration and errors) / `run_end` events. The opt-in
 `JsonlAuditSink` appends one JSON object per line to a local file and
-writes nothing else, anywhere.
+writes nothing else, anywhere. Per the `AuditSink` contract, serialization
+and I/O failures never raise into a running graph; the reason is recorded
+in `sink.last_error` for diagnostics.
