@@ -155,6 +155,13 @@ the [PolyForm Noncommercial License 1.0.0](LICENSE).
   (personal learning, teaching, research, hobby projects).
 - **Commercial use is not permitted** without a separate written commercial
   license from the author.
+- Commercial-specific development (SSO, billing, multi-tenant backends,
+  enterprise integrations) is **not carried out in this public repository**;
+  any such core lives outside it and is not published here.
+- Any older commits that were published under a different license (for
+  example MIT) remain under that original license as historical fact; no
+  history is rewritten. The current license applies from the commit that
+  introduced it onward.
 - This is not an OSI-approved open-source license; please describe it as
   "source-available, non-commercial", not "open source".
 
