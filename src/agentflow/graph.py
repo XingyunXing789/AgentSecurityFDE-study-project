@@ -55,6 +55,7 @@ from typing import Any, Callable, Mapping
 
 from .checkpoint import Checkpointer
 from .errors import GraphExecutionError, GraphValidationError, Interrupt
+from .extensions import AuditSink
 from .routing import END, START, ConditionalEdge, EdgeSet
 from .runtime import CompiledGraph, NodeFn
 from .state import Append, Channel, LastValue, StateSchema
@@ -236,8 +237,17 @@ class StateGraph:
         self._conditional[source] = ConditionalEdge(source, router, path_map)
         return self
 
-    def compile(self, checkpointer: Checkpointer | None = None) -> CompiledGraph:
-        """Validate the blueprint, then freeze it into an executable graph."""
+    def compile(
+        self,
+        checkpointer: Checkpointer | None = None,
+        audit_sink: AuditSink | None = None,
+    ) -> CompiledGraph:
+        """Validate the blueprint, then freeze it into an executable graph.
+
+        ``audit_sink`` accepts any AuditSink implementation (see
+        extensions.py / audit_sink.py): it observes run and node events
+        but cannot change them.
+        """
         self._validate()
         edges = EdgeSet(
             static=MappingProxyType({k: tuple(v) for k, v in self._static.items()}),
@@ -248,6 +258,7 @@ class StateGraph:
             nodes=MappingProxyType(dict(self._nodes)),
             edges=edges,
             checkpointer=checkpointer,
+            audit_sink=audit_sink,
         )
 
     def _validate(self) -> None:

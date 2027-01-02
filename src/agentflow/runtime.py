@@ -67,6 +67,7 @@ field normally uses Append.
 from __future__ import annotations
 
 import copy
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping
 
@@ -77,6 +78,7 @@ from .errors import (
     GraphValidationError,
     Interrupt,
 )
+from .extensions import AuditEvent, AuditSink
 from .routing import END, START, EdgeSet, Send, ordered_unique, resolve_next
 from .state import StateSchema
 
@@ -110,6 +112,7 @@ class CompiledGraph:
     nodes: Mapping[str, NodeFn]
     edges: EdgeSet
     checkpointer: Checkpointer | None = None
+    audit_sink: AuditSink | None = None
 
     def invoke(
         self,
@@ -192,6 +195,15 @@ class CompiledGraph:
         step_number: int,
         thread_id: str | None,
     ) -> Iterator[Step]:
+        # Optional audit trail: the sink records who / when / what / how
+        # long. Per the AuditSink contract an implementation never raises
+        # into the run, so the engine calls it directly.
+        sink = self.audit_sink
+        if sink is not None:
+            sink.observe(AuditEvent(
+                actor="", action="run_start", when_epoch_s=time.time(),
+                details={"thread_id": thread_id},
+            ))
         while frontier:
             if step_number >= MAX_STEPS:
                 raise GraphExecutionError(
@@ -206,19 +218,28 @@ class CompiledGraph:
                 node = self.nodes.get(name)
                 if node is None:
                     raise GraphExecutionError(f"unknown node scheduled: {name!r}")
+                started = time.perf_counter()
                 try:
                     outputs.append((name, node(node_input)))
                 except Interrupt as signal:
+                    # A pause is control flow, not a node failure: no
+                    # node_end event fires and run_end is not reached,
+                    # because the run did not finish.
                     paused = (name, signal.payload)
                     break
                 except GraphExecutionError:
                     # A node wrapper (for example a retry policy) already
                     # gave a precise message; do not wrap it a second time.
+                    self._audit_node(sink, thread_id, name, step_number,
+                                     started, "GraphExecutionError")
                     raise
                 except Exception as exc:
+                    self._audit_node(sink, thread_id, name, step_number,
+                                     started, str(exc))
                     raise GraphExecutionError(
                         f"node {name!r} failed at step {step_number}: {exc}"
                     ) from exc
+                self._audit_node(sink, thread_id, name, step_number, started, None)
 
             if paused is not None:
                 name, payload = paused
@@ -266,6 +287,32 @@ class CompiledGraph:
                 ),
             )
             frontier = next_frontier
+        if sink is not None:
+            sink.observe(AuditEvent(
+                actor="", action="run_end", when_epoch_s=time.time(),
+                details={"thread_id": thread_id},
+            ))
+
+    def _audit_node(
+        self,
+        sink: AuditSink | None,
+        thread_id: str | None,
+        node: str,
+        step_number: int,
+        started: float,
+        error: str | None,
+    ) -> None:
+        """Emit one node_end audit event (no-op without a sink)."""
+        if sink is None:
+            return
+        sink.observe(AuditEvent(
+            actor="", action="node_end", when_epoch_s=time.time(),
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            details={
+                "thread_id": thread_id, "node": node,
+                "step": step_number, "error": error,
+            },
+        ))
 
     def _task_input(
         self,

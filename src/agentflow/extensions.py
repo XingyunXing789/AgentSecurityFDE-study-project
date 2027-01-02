@@ -23,8 +23,11 @@ Authorizer          check whether a Principal may perform an action on
 TenantResolver      resolve execution context into a Tenant so state and
                     checkpoints can be isolated per tenant
 
-Wiring any of these into CompiledGraph is a deliberate, separately
-reviewed change; until then they are pure contracts with no behaviour.
+Wiring status: AuditSink is wired into CompiledGraph — pass
+``compile(audit_sink=...)`` and the engine emits run_start / node_end /
+run_end events. Authenticator, Authorizer and TenantResolver remain pure
+contracts until a server/session layer lands; attaching them is a
+deliberate, separately reviewed change.
 """
 
 from __future__ import annotations
