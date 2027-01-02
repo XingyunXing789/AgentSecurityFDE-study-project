@@ -4,6 +4,7 @@ Public API is intentionally tiny. Everything else lives in a layer with a
 one-way dependency, so a new feature has an obvious home.
 """
 
+from .audit_sink import JsonlAuditSink
 from .backends import JsonFileCheckpointer
 from .checkpoint import Checkpoint, Checkpointer, MemoryCheckpointer, PendingInterrupt
 from .errors import (
@@ -40,6 +41,7 @@ __all__ = [
     "Append",
     "AuditEvent",
     "AuditSink",
+    "JsonlAuditSink",
     "Authenticator",
     "Authorizer",
     "Checkpoint",
