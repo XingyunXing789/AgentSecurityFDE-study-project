@@ -9,7 +9,14 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from agentflow import AuditEvent, JsonlAuditSink  # noqa: E402
+from agentflow import (  # noqa: E402
+    END,
+    START,
+    AuditEvent,
+    JsonlAuditSink,
+    MemoryCheckpointer,
+    StateGraph,
+)
 
 
 class JsonlAuditSinkTest(unittest.TestCase):
@@ -43,6 +50,51 @@ class JsonlAuditSinkTest(unittest.TestCase):
         # must not raise, even though the target directory cannot exist
         sink.observe(AuditEvent(actor="a", action="invoke",
                                 when_epoch_s=time.time()))
+        self.assertIsNotNone(sink.last_error)
+
+
+    def test_non_serializable_details_never_raises_and_recovers(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="agentflow_audit_"),
+                            "audit.jsonl")
+        sink = JsonlAuditSink(path)
+        # Failure path: serialization fails before any file I/O.
+        sink.observe(AuditEvent(actor="a", action="invoke",
+                                when_epoch_s=time.time(),
+                                details={"bad": object()}))
+        self.assertIsNotNone(sink.last_error)
+        # Recovery: the next well-formed event still lands in the file.
+        sink.observe(AuditEvent(actor="a", action="run_end",
+                                when_epoch_s=time.time()))
+        self.assertIsNone(sink.last_error)
+        with open(path, encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["action"], "run_end")
+
+    def test_unencodable_details_never_raises(self):
+        sink = JsonlAuditSink(os.path.join(
+            tempfile.mkdtemp(prefix="agentflow_audit_"), "audit.jsonl"))
+        # Boundary: json.dumps(ensure_ascii=False) produces a lone surrogate
+        # that the UTF-8 file writer cannot encode (UnicodeEncodeError).
+        sink.observe(AuditEvent(actor="a", action="invoke",
+                                when_epoch_s=time.time(),
+                                details={"bad": "\ud800"}))
+        self.assertIsNotNone(sink.last_error)
+
+    def test_graph_run_survives_bad_audit_details(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="agentflow_audit_"),
+                            "audit.jsonl")
+        sink = JsonlAuditSink(path)
+        graph = StateGraph({"x": int})
+        graph.add_node("step", lambda state: {"x": state["x"] + 1})
+        graph.add_edge(START, "step")
+        graph.add_edge("step", END)
+        compiled = graph.compile(checkpointer=MemoryCheckpointer(),
+                                 audit_sink=sink)
+        # An arbitrary object thread_id is not JSON-serializable, so every
+        # audit event emitted by the engine hits the serialization failure path.
+        final = compiled.invoke({"x": 1}, config={"thread_id": object()})
+        self.assertEqual(final["x"], 2)
         self.assertIsNotNone(sink.last_error)
 
 
