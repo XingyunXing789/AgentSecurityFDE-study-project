@@ -185,6 +185,8 @@ import path (see Quick start); there is no install step or system
 integration. Durable checkpoint persistence exists via
 `JsonFileCheckpointer` — point it at an application-owned directory and
 include that directory in your own backup routine. Audit records go
-wherever an `AuditSink` implementation sends them; the opt-in
+wherever an `AuditSink` implementation sends them; attach one with
+`compile(audit_sink=...)` and the engine emits `run_start` / `node_end`
+(including per-node duration and errors) / `run_end` events. The opt-in
 `JsonlAuditSink` appends one JSON object per line to a local file and
 writes nothing else, anywhere.
