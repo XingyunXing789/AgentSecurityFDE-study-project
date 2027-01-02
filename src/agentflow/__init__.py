@@ -13,6 +13,15 @@ from .errors import (
     GraphValidationError,
     Interrupt,
 )
+from .extensions import (
+    AuditEvent,
+    AuditSink,
+    Authenticator,
+    Authorizer,
+    Principal,
+    Tenant,
+    TenantResolver,
+)
 from .graph import RetryPolicy, StateGraph
 from .routing import END, START, Send
 from .runtime import CompiledGraph, Step
@@ -29,6 +38,10 @@ from .state import Append, LastValue, MaxValue, StateSchema
 
 __all__ = [
     "Append",
+    "AuditEvent",
+    "AuditSink",
+    "Authenticator",
+    "Authorizer",
     "Checkpoint",
     "Checkpointer",
     "CompiledGraph",
@@ -44,6 +57,7 @@ __all__ = [
     "MaxValue",
     "MemoryCheckpointer",
     "PendingInterrupt",
+    "Principal",
     "REDACT_RULES",
     "RedactRule",
     "Redaction",
@@ -54,6 +68,8 @@ __all__ = [
     "StateGraph",
     "StateSchema",
     "Step",
+    "Tenant",
+    "TenantResolver",
     "redact",
     "scan_prompt",
 ]
