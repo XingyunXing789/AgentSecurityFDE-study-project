@@ -167,8 +167,24 @@ the [PolyForm Noncommercial License 1.0.0](LICENSE).
 
 ## Contributing
 
-Feedback, issues and pull requests are welcome. This is a solo study project
-with no bounty program: contributors are credited by name (README credits or
-release notes) and may reference the work in a portfolio with the author's
-acknowledgement. If a contribution is ever reused in a closed-source or
-commercial edition, the author will request a CLA or written permission first.
+The **core commercial paths** — graph/runtime orchestration, the security
+layer, the extension contracts in `extensions.py` and their wiring — take
+**no external pull requests**; file issues and ideas instead. Peripheral and
+documentation changes (examples, docs, test backfill) are welcome as pull
+requests. This is a solo study project with no bounty program: contributors
+are credited by name (README credits or release notes) and may reference the
+work in a portfolio with the author's acknowledgement. If a contribution is
+ever reused in a closed-source or commercial edition, the author will
+request a CLA or written permission first.
+
+## Deployment notes
+
+This project is a **library**, not a service: no daemon, no Docker image,
+no fixed data directory. Consume it by cloning and adding `src/` to the
+import path (see Quick start); there is no install step or system
+integration. Durable checkpoint persistence exists via
+`JsonFileCheckpointer` — point it at an application-owned directory and
+include that directory in your own backup routine. Audit records go
+wherever an `AuditSink` implementation sends them; the opt-in
+`JsonlAuditSink` appends one JSON object per line to a local file and
+writes nothing else, anywhere.
