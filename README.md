@@ -110,6 +110,14 @@ docs/architecture.md layered architecture, contracts and extension points
   thread, not a raw `TypeError` from inside the json module
 
 ### Quick start
+Requires Python 3.10 or newer. No third-party runtime dependencies.
+
+Optionally install the package in editable mode (needs a PEP 517 build
+backend; `setuptools>=61.0` is declared in `pyproject.toml`):
+```bash
+python -m pip install -e .
+```
+Or run directly from the checkout without installing:
 ```bash
 PYTHONPATH=src python examples/01_linear.py
 PYTHONPATH=src python examples/02_parallel.py
