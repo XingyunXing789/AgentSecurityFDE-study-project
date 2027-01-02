@@ -137,7 +137,7 @@ No source code from the referenced repositories is copied.
 | Platform | Repository | Language | Notes |
 |---|---|---|---|
 | GitHub (English) | https://github.com/XingyunXing789/AgentSecurityFDE-study-project | English | this repository |
-| Gitee (Chinese) | https://gitee.com/felix-luckdev/AgentSecurity-fde-study-project | 中文 | independently maintained edition, not a mirror |
+| Gitee (Chinese) | https://gitee.com/felix-luckdev/AgentSecurity-fde-study-project | Chinese | independently maintained edition, not a mirror |
 
 The two repositories are maintained independently with separate commit histories and pushed separately. Content is not automatically synced.
 
