@@ -113,7 +113,7 @@ docs/architecture.md layered architecture, contracts and extension points
 Requires Python 3.10 or newer. No third-party runtime dependencies.
 
 Optionally install the package in editable mode (needs a PEP 517 build
-backend such as `setuptools`, pinned in `pyproject.toml`):
+backend; `setuptools>=61.0` is declared in `pyproject.toml`):
 ```bash
 python -m pip install -e .
 ```
